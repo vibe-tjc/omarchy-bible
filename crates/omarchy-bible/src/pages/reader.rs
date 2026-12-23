@@ -1,7 +1,7 @@
 //! The reading screen: the header (book chip, chapter navigation, mode and
 //! tool chips, the jump field), the verse list, and the selection bar.
 //!
-//! The verses are a `virtual_list`: a chapter can have 176 verses
+//! The verses are a `list`: a chapter can have 176 verses
 //! (Psalm 119), each one to several wrapped lanes. A cell shows other verses
 //! as it is recycled, so everything in it is bound to `at.index()` and keeps
 //! no state of its own; selection lives in the store, keyed by verse and
@@ -204,7 +204,7 @@ fn verse_list(store: Store) -> impl IntoElement {
             list.scroll_to_index(index, percentage(0.0), px(0.0), false);
         });
     });
-    virtual_list(
+    list(
         move || store.chapter.with(|c| c.0.verses.len()),
         move |at| verse_cell(store, at),
     )

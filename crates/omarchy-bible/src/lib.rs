@@ -14,7 +14,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bible_core::Bible;
-use nsh_core::prelude::*;
+use nsh_core::{element::desktop::window as app_window, prelude::*};
 
 use crate::settings::omarchy_stamp;
 use crate::store::{Overlay, SettingsFile, Store};
@@ -59,22 +59,26 @@ pub fn App(props: AppProps) -> impl IntoElement {
     shortcuts(store);
     debug_start_screen(store);
 
-    view()
-        .flex_1()
-        .bg(move || ui::theme::theme().background)
-        .text_color(move || ui::theme::theme().foreground)
-        .child(
-            when(
-                move || store.hebrew_verse.get().is_some(),
-                pages::hebrew::hebrew_screen,
+    // Desktop roots show their content in a window they declare; it takes
+    // the title, size and app id that `main.rs` launches with.
+    app_window().id("main").content(move || {
+        view()
+            .flex_1()
+            .bg(move || ui::theme::theme().background)
+            .text_color(move || ui::theme::theme().foreground)
+            .child(
+                when(
+                    move || store.hebrew_verse.get().is_some(),
+                    pages::hebrew::hebrew_screen,
+                )
+                .otherwise(move || {
+                    view()
+                        .flex_1()
+                        .child(pages::reader::reader_screen())
+                        .child(pages::overlays::overlays())
+                }),
             )
-            .otherwise(move || {
-                view()
-                    .flex_1()
-                    .child(pages::reader::reader_screen())
-                    .child(pages::overlays::overlays())
-            }),
-        )
+    })
 }
 
 /// Draws the app with the resolved palette, and re-resolves it when the
