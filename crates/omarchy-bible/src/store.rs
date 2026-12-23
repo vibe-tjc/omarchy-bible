@@ -400,7 +400,7 @@ impl Store {
         let text = self
             .chapter
             .with_untracked(|c| format_verse_copy(&c.0, &units));
-        set_clipboard(text);
+        let _ = set_clipboard_text(text);
         self.copied.update(|n| *n += 1);
     }
 

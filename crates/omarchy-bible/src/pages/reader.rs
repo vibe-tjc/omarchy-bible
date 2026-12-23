@@ -1,7 +1,7 @@
 //! The reading screen: the header (book chip, chapter navigation, mode and
 //! tool chips, the jump field), the verse list, and the selection bar.
 //!
-//! The verses are a `virtual_list`: a chapter can have 176 verses
+//! The verses are a `list`: a chapter can have 176 verses
 //! (Psalm 119), each one to several wrapped lanes. A cell shows other verses
 //! as it is recycled, so everything in it is bound to `at.index()` and keeps
 //! no state of its own; selection lives in the store, keyed by verse and
@@ -188,7 +188,7 @@ fn header_controls(store: Store) -> impl IntoElement {
 }
 
 fn verse_list(store: Store) -> impl IntoElement {
-    let list = element_ref();
+    let rows = element_ref();
     // A navigation asks for a verse: scroll there once the rows exist.
     effect(move || {
         let (_, verse) = store.scroll_request.get();
@@ -201,10 +201,10 @@ fn verse_list(store: Store) -> impl IntoElement {
         });
         let index = index.unwrap_or(0) as u32;
         set_timeout(std::time::Duration::from_millis(0), move || {
-            list.scroll_to_index(index, percentage(0.0), px(0.0), false);
+            rows.scroll_to_index(index, percentage(0.0), px(0.0), false);
         });
     });
-    virtual_list(
+    list(
         move || store.chapter.with(|c| c.0.verses.len()),
         move |at| verse_cell(store, at),
     )
@@ -225,7 +225,7 @@ fn verse_list(store: Store) -> impl IntoElement {
     .row_gap(px(20.0))
     .test_id("verses")
     .flex_1()
-    .element_ref(&list)
+    .element_ref(&rows)
 }
 
 /// One verse's cell. Bound to `at.index()`; holds no state.

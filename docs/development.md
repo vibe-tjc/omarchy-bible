@@ -11,7 +11,7 @@ cargo test
 cargo build -p omarchy-bible
 ```
 
-介面用 [Native Shell（NSH）](https://nsh.dev) 0.4 寫成：Linux 用 GTK 4 原生元件，macOS 用 AppKit。
+介面用 [Native Shell（NSH）](https://nsh.dev) 0.10 寫成：Linux 用 GTK 4 原生元件，macOS 用 AppKit。
 
 Linux 編譯需要 GTK 4.14 以上、GStreamer 與 clang（Arch：`gtk4 gstreamer gst-plugins-base-libs gst-plugins-bad-libs clang`；Ubuntu 24.04：`libgtk-4-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev clang libclang-dev`）。Omarchy 桌面多半已具備。
 
