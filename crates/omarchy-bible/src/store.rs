@@ -474,10 +474,13 @@ impl Store {
             return;
         };
         let _ = match payload.html {
-            Some(html) => set_clipboard_item(ClipboardItem {
-                text: payload.text.clone(),
-                html: Some(html),
-            }),
+            Some(html) => {
+                // Non-exhaustive: filled in from the default.
+                let mut item = ClipboardItem::default();
+                item.text = payload.text.clone();
+                item.html = Some(html);
+                set_clipboard_item(item)
+            }
             None => set_clipboard_text(payload.text.clone()),
         };
         self.copied

@@ -92,7 +92,7 @@ pub fn action_button(
         .items_center()
         .rounded(move || theme().radius)
         .bg(move || theme().primary)
-        .opacity(move || if dim() { 1.0 } else { 0.5 })
+        .opacity(move || if dim() { 1.0_f32 } else { 0.5 })
         .cursor_pointer()
         .active(|s| s.opacity(0.75))
         .focus(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
