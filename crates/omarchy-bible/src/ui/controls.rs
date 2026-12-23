@@ -74,6 +74,37 @@ pub fn nav_button(
         )
 }
 
+/// The filled button of a panel's main action (複製), dimmed while it has
+/// nothing to do.
+pub fn action_button(
+    id: &str,
+    label: impl IntoReactive<SharedString>,
+    enabled: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let enabled = std::rc::Rc::new(enabled);
+    let dim = enabled.clone();
+    button()
+        .disabled(move || !enabled())
+        .on_press(move |_: &()| on_press())
+        .px_4()
+        .py_2()
+        .items_center()
+        .rounded(move || theme().radius)
+        .bg(move || theme().primary)
+        .opacity(move || if dim() { 1.0 } else { 0.5 })
+        .cursor_pointer()
+        .active(|s| s.opacity(0.75))
+        .focus(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(
+            text(label)
+                .test_id(id)
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme().primary_foreground),
+        )
+}
+
 /// A tooltip bubble with `label`.
 pub fn tip(label: impl IntoReactive<SharedString>) -> AnyElement {
     view()

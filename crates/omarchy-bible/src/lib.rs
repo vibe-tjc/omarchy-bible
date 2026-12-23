@@ -141,7 +141,7 @@ fn shortcuts(store: Store) {
 }
 
 /// Debug builds only: `OMARCHY_BIBLE_SCREEN` opens a screen at start
-/// (`books`, `chapters`, `search`, `settings`, `select`, `hebrew`, or a
+/// (`books`, `chapters`, `search`, `settings`, `share`, `hebrew`, or a
 /// reference such as `約3:16`), for screenshots of each screen.
 #[cfg(debug_assertions)]
 fn debug_start_screen(store: Store) {
@@ -153,10 +153,11 @@ fn debug_start_screen(store: Store) {
         "chapters" => store.open_overlay(Overlay::ChapterPicker),
         "search" => store.open_overlay(Overlay::Search),
         "settings" => store.open_overlay(Overlay::Settings),
-        "select" => {
-            store.toggle_select_mode();
-            store.tap_verse(1, bible_core::TranslationId::Cuv1919);
-            store.tap_verse(3, bible_core::TranslationId::Cuv1919);
+        "share" => {
+            store.open_share();
+            for n in [3, 4, 6] {
+                store.tap_verse(n);
+            }
         }
         "hebrew" => {
             store.open_hebrew(1);

@@ -242,21 +242,50 @@ fn single_mode_shows_one_lane_and_persists() -> Result<(), String> {
 }
 
 #[test]
-fn select_and_copy_verses() -> Result<(), String> {
-    let mut app = start("select");
-    app.press("id:toggle-select")?;
-    app.wait_for("取消")?;
+fn share_starts_with_the_chapter_and_taps_toggle_verses() -> Result<(), String> {
+    let mut app = start("share");
+    app.press("id:toggle-share")?;
+    app.wait_for("id:share-panel")?;
+    app.wait_for("創世記 1:1–31")?;
+    app.press("id:share-clear")?;
+    app.wait_for("尚未選取經節")?;
     app.press("起初，神創造天地。")?;
-    app.press("text:/^地是空虛混沌/")?;
-    app.wait_for("text:/^已選 中文 2 節/")?;
-    app.press("id:select-copy")?;
+    app.press("text:/^神說：「要有光」/")?;
+    app.wait_for("創世記 1:1，3")?;
+    // Only KJV, as notes.
+    app.press("id:share-text-和合本")?;
+    app.press("id:share-target-筆記")?;
+    app.press("id:share-copy")?;
     let copied = app.screen().clipboard().unwrap_or_default().to_owned();
-    assert!(copied.contains("起初，神創造天地。"), "{copied}");
-    assert!(copied.contains("地是空虛混沌"), "{copied}");
-    assert!(copied.contains("創世記 1:1"), "{copied}");
-    // Cancel leaves select mode.
-    app.press("id:select-cancel")?;
-    app.wait_for_gone("id:selection-summary", std::time::Duration::from_secs(2))?;
+    assert_eq!(
+        copied,
+        "創世記 1:1 (KJV)\n1 In the beginning God created the heaven and the earth.\n\n\
+         創世記 1:3 (KJV)\n3 And God said, Let there be light: and there was light."
+    );
+    app.wait_for("已複製")?;
+    // A tap removes a verse again.
+    app.press("起初，神創造天地。")?;
+    app.wait_for("創世記 1:3")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:share-panel", std::time::Duration::from_secs(2))?;
+    Ok(())
+}
+
+#[test]
+fn share_after_a_jump_selects_that_verse() -> Result<(), String> {
+    let mut app = start("share-jump");
+    app.type_text("id:jump-input", "約3:16")?;
+    app.submit("id:jump-input")?;
+    app.wait_for("text:/^「神愛世人/")?;
+    app.press("id:toggle-share")?;
+    app.wait_for("約翰福音 3:16")?;
+    app.press("id:share-copy")?;
+    let copied = app.screen().clipboard().unwrap_or_default().to_owned();
+    assert!(copied.starts_with("¹⁶「神愛世人"), "{copied}");
+    assert!(
+        copied.ends_with("— 約翰福音 3:16 (和合本, KJV)"),
+        "{copied}"
+    );
     Ok(())
 }
 

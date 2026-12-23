@@ -1,16 +1,17 @@
 //! The reading screen: the header (book chip, chapter navigation, mode and
-//! tool chips, the jump field), the verse list, and the selection bar.
+//! tool chips, the jump field), the verse list, and the share panel beside
+//! them while sharing.
 //!
 //! The verses are a `list`: a chapter can have 176 verses
 //! (Psalm 119), each one to several wrapped lanes. A cell shows other verses
 //! as it is recycled, so everything in it is bound to `at.index()` and keeps
-//! no state of its own; selection lives in the store, keyed by verse and
-//! lane.
+//! no state of its own; the selection lives in the store, keyed by verse.
 
-use bible_core::{TranslationId, VerseUnit, ViewMode};
+use bible_core::{TranslationId, ViewMode};
 use nsh_core::element::AdaptiveColor;
 use nsh_core::prelude::*;
 
+use crate::pages::share::share_panel;
 use crate::store::{Overlay, Store, store};
 use crate::ui::controls::{chip, field, label, nav_button};
 use crate::ui::theme::{reader, theme};
@@ -20,9 +21,15 @@ pub fn reader_screen() -> impl IntoElement {
     view()
         .flex_1()
         .min_w(px(0.0))
-        .child(header(store))
-        .child(verse_list(store))
-        .child(when(store.select_mode, move || select_bar(store)))
+        .flex_row()
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(header(store))
+                .child(verse_list(store)),
+        )
+        .child(when(store.sharing, move || share_panel(store)))
 }
 
 fn header(store: Store) -> impl IntoElement {
@@ -168,10 +175,10 @@ fn header_controls(store: Store) -> impl IntoElement {
                 }))
         }))
         .child(chip(
-            "toggle-select",
-            "選擇",
-            move || store.select_mode.get(),
-            move || store.toggle_select_mode(),
+            "toggle-share",
+            "分享",
+            move || store.sharing.get(),
+            move || store.toggle_share(),
         ))
         .child(chip(
             "open-search",
@@ -232,10 +239,9 @@ fn verse_list(store: Store) -> impl IntoElement {
 fn verse_cell(store: Store, at: Position) -> impl IntoElement {
     let verse = computed(move || store.chapter.with(|c| c.0.verses.get(at.index()).cloned()));
     let number = move || verse.with(|v| v.as_ref().map_or(0, |v| v.number));
-    let emphasised = move || {
-        let n = number();
-        store.highlight.get() == Some(n) || store.selected.with(|s| s.iter().any(|u| u.number == n))
-    };
+    let emphasised = move || store.highlight.get() == Some(number());
+    let sharing = move || store.sharing.get();
+    let picked = move || sharing() && store.selected.with(|s| s.contains(&number()));
     let has_hebrew = move || {
         verse.with(|v| {
             v.as_ref()
@@ -249,6 +255,7 @@ fn verse_cell(store: Store, at: Position) -> impl IntoElement {
         .flex_row()
         .items_start()
         .gap_3()
+        .on_press(move || store.tap_verse(untracked(number)))
         .rounded(move || theme().radius)
         .px(move || if emphasised() { px(8.0) } else { px(0.0) })
         .py(move || if emphasised() { px(4.0) } else { px(0.0) })
@@ -266,17 +273,51 @@ fn verse_cell(store: Store, at: Position) -> impl IntoElement {
                 .gap_1()
                 .items_center()
                 .child(
-                    text(move || SharedString::from(number().to_string()))
-                        .text_size(num_size)
-                        .tabular_nums()
-                        .style_with(move |s| {
-                            if emphasised() {
-                                s.font_weight(FontWeight::SEMIBOLD)
+                    // While sharing, the number is a dot: filled when the
+                    // verse is selected.
+                    view()
+                        .min_w(move || px((store.settings.with(|s| s.number_px()) * 1.9).max(24.0)))
+                        .h(move || px((store.settings.with(|s| s.number_px()) * 1.9).max(24.0)))
+                        .px_1()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(move || {
+                            if picked() {
+                                theme().primary
+                            } else if sharing() {
+                                theme().border
                             } else {
-                                s
+                                AdaptiveColor::TRANSPARENT
                             }
                         })
-                        .text_color(move || theme().primary),
+                        .bg(move || {
+                            if picked() {
+                                theme().primary
+                            } else {
+                                AdaptiveColor::TRANSPARENT
+                            }
+                        })
+                        .child(
+                            text(move || SharedString::from(number().to_string()))
+                                .text_size(num_size)
+                                .tabular_nums()
+                                .style_with(move |s| {
+                                    if emphasised() || picked() {
+                                        s.font_weight(FontWeight::SEMIBOLD)
+                                    } else {
+                                        s
+                                    }
+                                })
+                                .text_color(move || {
+                                    if picked() {
+                                        theme().primary_foreground
+                                    } else {
+                                        theme().primary
+                                    }
+                                }),
+                        ),
                 )
                 .child(
                     nsh_base::button()
@@ -304,20 +345,14 @@ fn verse_cell(store: Store, at: Position) -> impl IntoElement {
         )
 }
 
-/// One translation lane of a verse cell: shown while the view mode
-/// includes it; selectable in select mode.
+/// One translation lane of a verse cell, shown while the view mode
+/// includes it.
 fn lane(
     store: Store,
     verse: Memo<Option<bible_core::Verse>>,
     id: TranslationId,
 ) -> impl IntoElement {
     let shown = move || store.settings.with(|s| s.view_mode.lanes().contains(&id));
-    let number = move || verse.with(|v| v.as_ref().map_or(0, |v| v.number));
-    let selected = move || {
-        store
-            .selected
-            .with(|s| s.contains(&VerseUnit::new(number(), id)))
-    };
     let size = move || {
         store.settings.with(|s| {
             if id.is_cjk() {
@@ -327,114 +362,23 @@ fn lane(
             }
         })
     };
-    view()
-        .flex_row()
-        .items_start()
-        .gap_2()
-        .rounded(move || theme().radius)
-        .px(move || if selected() { px(4.0) } else { px(0.0) })
-        .bg(move || {
-            if selected() {
-                theme().accent
-            } else {
-                AdaptiveColor::TRANSPARENT
-            }
-        })
-        .style_with(move |s| if shown() { s } else { s.hidden() })
-        .on_press(move || store.tap_verse(untracked(number), id))
-        .child(
-            view()
-                .w(px(16.0))
-                .h(px(16.0))
-                .mt(px(4.0))
-                .rounded(px(3.0))
-                .border_1()
-                .border_color(move || {
-                    if selected() {
-                        theme().primary
-                    } else {
-                        theme().border
-                    }
-                })
-                .bg(move || {
-                    if selected() {
-                        theme().primary
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .style_with(move |s| {
-                    if store.select_mode.get() {
-                        s
-                    } else {
-                        s.hidden()
-                    }
-                }),
+    text(move || {
+        SharedString::from(
+            verse.with(|v| v.as_ref().and_then(|v| v.get(id)).unwrap_or("").to_owned()),
         )
-        .child(
-            text(move || {
-                SharedString::from(
-                    verse.with(|v| v.as_ref().and_then(|v| v.get(id)).unwrap_or("").to_owned()),
-                )
-            })
-            .flex_1()
-            .min_w(px(0.0))
-            .text_size(move || px(size()))
-            .line_height(move || px((size() * 1.55).round()))
-            .when(id.is_cjk(), |t| {
-                t.font_family(crate::ui::theme::READING_FONT_ZH)
-            })
-            .text_color(move || {
-                if id.is_cjk() {
-                    reader()
-                } else {
-                    theme().foreground
-                }
-            }),
-        )
-}
-
-fn select_bar(store: Store) -> impl IntoElement {
-    view()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_3()
-        .px_6()
-        .py_3()
-        .border_t_1()
-        .border_color(move || theme().border)
-        .bg(move || theme().card)
-        .child(
-            text(move || SharedString::from(store.selection_summary()))
-                .test_id("selection-summary")
-                .flex_1()
-                .min_w(px(0.0))
-                .text_sm()
-                .text_color(reader),
-        )
-        .child(
-            view()
-                .flex_row()
-                .gap_2()
-                .child(chip(
-                    "select-copy",
-                    move || {
-                        // 已複製 for a moment after a copy.
-                        if store.copied.get() > 0 && store.selected.with(|s| !s.is_empty()) {
-                            "已複製".into()
-                        } else {
-                            SharedString::from("複製")
-                        }
-                    },
-                    || false,
-                    move || store.copy_selection(),
-                ))
-                .child(chip(
-                    "select-cancel",
-                    "取消",
-                    || false,
-                    move || store.exit_select_mode(),
-                )),
-        )
+    })
+    .min_w(px(0.0))
+    .style_with(move |s| if shown() { s } else { s.hidden() })
+    .text_size(move || px(size()))
+    .line_height(move || px((size() * 1.55).round()))
+    .when(id.is_cjk(), |t| {
+        t.font_family(crate::ui::theme::READING_FONT_ZH)
+    })
+    .text_color(move || {
+        if id.is_cjk() {
+            reader()
+        } else {
+            theme().foreground
+        }
+    })
 }

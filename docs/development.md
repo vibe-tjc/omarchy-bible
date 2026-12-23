@@ -17,9 +17,9 @@ Linux 編譯需要 GTK 4.14 以上、GStreamer 與 clang（Arch：`gtk4 gstreame
 
 macOS 需要 14 以上與 Xcode command line tools，`cargo run -p omarchy-bible` 即可。CI 的 `macos-latest` job 會跑 `cargo test --workspace --locked` 與 `cargo build --release -p omarchy-bible --locked`。
 
-`cargo test` 會在真的 NSH 引擎上無頭（headless）跑使用流程（`crates/omarchy-bible/tests/reader.rs`）：換章、跨卷、選書、跳轉、搜尋、Esc、單語／對照、選取複製、設定存檔、希伯來文頁、長章節的列回收。測試各用自己的暫存設定檔，不會動到你的設定。
+`cargo test` 會在真的 NSH 引擎上無頭（headless）跑使用流程（`crates/omarchy-bible/tests/reader.rs`）：換章、跨卷、選書、跳轉、搜尋、Esc、單語／對照、分享經文、設定存檔、希伯來文頁、長章節的列回收。測試各用自己的暫存設定檔，不會動到你的設定。
 
-除錯版可以用 `OMARCHY_BIBLE_SCREEN` 直接開到某個畫面，方便截圖檢查外觀：`books`、`chapters`、`search`、`settings`、`select`、`hebrew`，或一段經文如 `約3:16`。
+除錯版可以用 `OMARCHY_BIBLE_SCREEN` 直接開到某個畫面，方便截圖檢查外觀：`books`、`chapters`、`search`、`settings`、`share`、`hebrew`，或一段經文如 `約3:16`。
 
 ```bash
 OMARCHY_BIBLE_SCREEN=hebrew cargo run -p omarchy-bible
@@ -33,7 +33,7 @@ crates/omarchy-bible  NSH 桌面程式
   src/settings.rs     設定檔、主題色盤、Omarchy colors.toml 偵測
   src/store.rs        閱讀狀態（signals）與唯一的寫入方法
   src/ui/             主題 token 與 app 自己的控制元件（chip、按鈕、欄位、面板）
-  src/pages/          閱讀區、書卷／章節選擇、搜尋、設定、希伯來文頁
+  src/pages/          閱讀區、書卷／章節選擇、搜尋、設定、分享面板、希伯來文頁
   tests/reader.rs     無頭使用流程測試
   nsh.json            `nsh run` / `nsh package` 用的設定
 data/cuv-kjv.json     對齊後的全書（神版 + KJV，編譯時嵌入）
@@ -61,7 +61,7 @@ resources/            Linux `.desktop` 等包裝檔（macOS 不使用）
 | 按鍵 | 作用 |
 |------|------|
 | `/` | 開啟搜尋（搜尋開著時可正常輸入斜線） |
-| `Esc` | 依序：離開希伯來文頁、離開選擇模式、關閉開著的面板（搜尋、設定、選書、選章） |
+| `Esc` | 依序：離開希伯來文頁、關閉分享面板、關閉開著的面板（搜尋、設定、選書、選章） |
 | `[` `]` | 上一章／下一章（搜尋開著時停用） |
 | `Ctrl+Q` / `Cmd+Q` | 結束 |
 
