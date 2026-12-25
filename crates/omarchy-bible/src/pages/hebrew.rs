@@ -1,11 +1,10 @@
-//! The Hebrew page of one verse: the CUV and KJV text, the MorphHB line,
+//! The Hebrew panel of one verse: the MorphHB line,
 //! the word alignment (original / transliteration / literal / idiomatic,
 //! read right to left), and the detail of the word tapped.
 //!
-//! It replaces the reader while open; 返回 or Escape goes back with the
-//! verse highlighted.
+//! The reader stays visible alongside the word study.
 
-use bible_core::{HebrewWord, TranslationId, morph_pos_label};
+use bible_core::{HebrewWord, morph_pos_label};
 use nsh_core::element::AdaptiveColor;
 use nsh_core::prelude::*;
 
@@ -48,75 +47,43 @@ pub fn hebrew_screen() -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .px_6()
+                .px_4()
                 .py_3()
                 .border_b_1()
                 .border_color(move || theme().border)
-                .child(chip(
-                    "hebrew-back",
-                    "返回",
-                    || false,
-                    move || store.close_hebrew(),
-                ))
                 .child(
                     text(title)
-                        .text_lg()
+                        .flex_1()
+                        .text_base()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(reader),
                 )
-                .child(view().w(px(64.0))),
+                .child(chip(
+                    "hebrew-back",
+                    "關閉",
+                    || false,
+                    move || store.close_hebrew(),
+                )),
         )
         .child(
             view()
                 .flex_1()
                 .min_h(px(0.0))
-                .flex_row()
                 .child(body(store))
                 .child(when(
                     move || store.hebrew_word.get().is_some(),
-                    move || detail(store),
+                    move || scroll().max_h(percentage(0.42)).child(detail(store)),
                 )),
         )
-}
-
-fn verse_text(store: Store, id: TranslationId) -> impl Fn() -> SharedString {
-    move || {
-        let Some(n) = store.hebrew_verse.get() else {
-            return SharedString::default();
-        };
-        store.chapter.with(|c| {
-            c.0.verses
-                .iter()
-                .find(|v| v.number == n)
-                .and_then(|v| v.get(id))
-                .unwrap_or("")
-                .to_owned()
-                .into()
-        })
-    }
 }
 
 fn body(store: Store) -> impl IntoElement {
     let words = computed(move || store.hebrew_words());
     scroll().flex_1().min_w(px(0.0)).child(
         view()
-            .px_6()
+            .px_4()
             .py_4()
             .gap_4()
-            .child(
-                view().gap_1().child(label("和合本")).child(
-                    text(verse_text(store, TranslationId::Cuv1919))
-                        .text_base()
-                        .text_color(reader),
-                ),
-            )
-            .child(
-                view().gap_1().child(label("KJV")).child(
-                    text(verse_text(store, TranslationId::Kjv))
-                        .text_base()
-                        .text_color(move || theme().foreground),
-                ),
-            )
             .child(
                 view().gap_1().child(label("原文")).child(
                     text(move || -> SharedString {
@@ -140,9 +107,7 @@ fn body(store: Store) -> impl IntoElement {
             .child(
                 view()
                     .gap_2()
-                    .child(label(
-                        "詞對齊（右→左）· 原文／音譯／直譯／意譯 · 點欄開啟詞詳情",
-                    ))
+                    .child(label("由右至左 · 點選詞語查看詳情"))
                     .child(
                         view()
                             .flex_row()
@@ -250,12 +215,11 @@ fn detail(store: Store) -> impl IntoElement {
     let pos = move || morph().and_then(|m| morph_pos_label(&m).map(str::to_owned));
     view()
         .test_id("hebrew-word-detail")
-        .w(px(280.0))
-        .h_full()
+        .w_full()
         .px_4()
         .py_3()
         .gap_2()
-        .border_l_1()
+        .border_t_1()
         .border_color(move || theme().border)
         .bg(move || theme().card)
         .child(

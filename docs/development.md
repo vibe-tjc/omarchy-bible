@@ -19,7 +19,7 @@ macOS 需要 14 以上與 Xcode command line tools，`cargo run -p omarchy-bible
 
 `cargo test` 會在真的 NSH 引擎上無頭（headless）跑使用流程（`crates/omarchy-bible/tests/reader.rs`）：換章、跨卷、選書、跳轉、搜尋、Esc、單語／對照、分享經文、設定存檔、希伯來文頁、長章節的列回收。測試各用自己的暫存設定檔，不會動到你的設定。
 
-除錯版可以用 `OMARCHY_BIBLE_SCREEN` 直接開到某個畫面，方便截圖檢查外觀：`books`、`chapters`、`search`、`settings`、`share`、`hebrew`，或一段經文如 `約3:16`。
+除錯版可以用 `OMARCHY_BIBLE_SCREEN` 直接開到某個畫面，方便截圖檢查外觀：`books`、`chapters`、`jump`、`focus`、`search`、`settings`、`share`、`hebrew`，或一段經文如 `約3:16`。
 
 ```bash
 OMARCHY_BIBLE_SCREEN=hebrew cargo run -p omarchy-bible
@@ -61,8 +61,8 @@ resources/            Linux `.desktop` 等包裝檔（macOS 不使用）
 | 按鍵 | 作用 |
 |------|------|
 | `/` | 開啟搜尋（搜尋開著時可正常輸入斜線） |
-| `Esc` | 依序：離開希伯來文頁、關閉分享面板、關閉開著的面板（搜尋、設定、選書、選章） |
-| `[` `]` | 上一章／下一章（搜尋開著時停用） |
+| `Esc` | 先關閉最上層的面板或跳轉欄，再退出專注模式 |
+| `[` `]` | 上一章／下一章（專注時可用，搜尋、跳轉、設定、選書或選章時停用） |
 | `Ctrl+Q` / `Cmd+Q` | 結束 |
 
 ## 經文資料

@@ -20,8 +20,6 @@ use crate::settings::{
 
 /// Results shown in the search panel; the total is still reported.
 pub const SEARCH_DISPLAY_CAP: usize = 80;
-/// 4×4 book grid; the New Testament fits in two pages.
-pub const BOOK_GRID_PAGE_SIZE: usize = 16;
 
 /// The open accordion section of the Hebrew word detail (at most one).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +37,7 @@ pub enum Overlay {
     None,
     BookPicker,
     ChapterPicker,
+    Jump,
     Search,
     Settings,
 }
@@ -78,6 +77,7 @@ pub struct Store {
     pub settings: Signal<AppSettings>,
     pub resolved: Signal<ResolvedTheme>,
     pub overlay: Signal<Overlay>,
+    pub focused: Signal<bool>,
     pub highlight: Signal<Option<u32>>,
     /// Asks the reader to scroll to this verse; a counter so the same verse
     /// can be asked twice.
@@ -95,7 +95,6 @@ pub struct Store {
     pub search_hits: Signal<Arc<Vec<SearchHit>>>,
     pub search_total: Signal<usize>,
     pub book_picker_testament: Signal<Testament>,
-    pub book_picker_page: Signal<usize>,
     pub jump_draft: Signal<String>,
     pub jump_error: Signal<bool>,
     pub hebrew_verse: Signal<Option<u32>>,
@@ -131,6 +130,7 @@ impl Store {
             settings: signal(settings),
             resolved: signal(resolved),
             overlay: signal(Overlay::None),
+            focused: signal(false),
             highlight: signal(None),
             scroll_request: signal((0, first_verse)),
             sharing: signal(false),
@@ -144,7 +144,6 @@ impl Store {
             search_hits: signal(Arc::new(Vec::new())),
             search_total: signal(0),
             book_picker_testament: signal(Testament::Old),
-            book_picker_page: signal(0),
             jump_draft: signal(String::new()),
             jump_error: signal(false),
             hebrew_verse: signal(None),
@@ -187,6 +186,7 @@ impl Store {
         batch(|| {
             self.book_index.set(book_index);
             self.chapter.set(Arc::new(ChapterData(loaded)));
+            self.hebrew_verse.set(None);
             self.highlight.set(verse);
             self.scroll_request.update(|(n, v)| {
                 *n += 1;
@@ -197,15 +197,11 @@ impl Store {
             }
             if matches!(
                 self.overlay.get_untracked(),
-                Overlay::BookPicker | Overlay::ChapterPicker
+                Overlay::BookPicker | Overlay::ChapterPicker | Overlay::Jump
             ) {
                 self.overlay.set(Overlay::None);
             }
         });
-    }
-
-    pub fn goto_chapter(&self, chapter: u32) {
-        self.goto(self.book_index.get_untracked(), chapter, None);
     }
 
     /// The previous chapter, crossing into the previous book at chapter 1.
@@ -278,21 +274,12 @@ impl Store {
     }
 
     pub fn open_overlay(&self, overlay: Overlay) {
-        if overlay == Overlay::BookPicker {
-            let entry = self
-                .bible
-                .with(|b| b.book_at(self.book_index.get_untracked()));
-            if let Some(entry) = entry {
-                let books = self.books_of(entry.meta.testament);
-                let pos = books
-                    .iter()
-                    .position(|e| e.index == entry.index)
-                    .unwrap_or(0);
-                batch(|| {
-                    self.book_picker_testament.set(entry.meta.testament);
-                    self.book_picker_page.set(pos / BOOK_GRID_PAGE_SIZE);
-                });
-            }
+        if overlay == Overlay::Search {
+            self.close_share();
+            self.hebrew_verse.set(None);
+        }
+        if matches!(overlay, Overlay::BookPicker | Overlay::ChapterPicker) {
+            self.book_picker_testament.set(self.entry().meta.testament);
         }
         self.overlay.set(overlay);
     }
@@ -301,14 +288,16 @@ impl Store {
         self.overlay.set(Overlay::None);
     }
 
-    /// Escape: the Hebrew page, then the selection, then the overlay.
+    /// Dismiss the frontmost control before leaving focused reading.
     pub fn escape(&self) {
-        if self.hebrew_verse.get_untracked().is_some() {
+        if self.overlay.get_untracked() != Overlay::None {
+            self.close_overlay();
+        } else if self.hebrew_verse.get_untracked().is_some() {
             self.close_hebrew();
         } else if self.sharing.get_untracked() {
             self.close_share();
         } else {
-            self.close_overlay();
+            self.focused.set(false);
         }
     }
 
@@ -323,41 +312,8 @@ impl Store {
         })
     }
 
-    pub fn book_pages(&self) -> usize {
-        let testament = self.book_picker_testament.get();
-        self.books_of(testament)
-            .len()
-            .div_ceil(BOOK_GRID_PAGE_SIZE)
-            .max(1)
-    }
-
-    /// The books on the shown page, padded to the full grid with `None`.
-    pub fn book_page(&self) -> Vec<Option<BookEntry>> {
-        let testament = self.book_picker_testament.get();
-        let books = self.books_of(testament);
-        let pages = books.len().div_ceil(BOOK_GRID_PAGE_SIZE).max(1);
-        let page = self.book_picker_page.get().min(pages - 1);
-        let mut cells: Vec<Option<BookEntry>> = books
-            .into_iter()
-            .skip(page * BOOK_GRID_PAGE_SIZE)
-            .take(BOOK_GRID_PAGE_SIZE)
-            .map(Some)
-            .collect();
-        cells.resize(BOOK_GRID_PAGE_SIZE, None);
-        cells
-    }
-
     pub fn set_book_testament(&self, testament: Testament) {
-        batch(|| {
-            self.book_picker_testament.set(testament);
-            self.book_picker_page.set(0);
-        });
-    }
-
-    pub fn shift_book_page(&self, delta: i32) {
-        let pages = self.book_pages() as i32;
-        let next = (self.book_picker_page.get_untracked() as i32 + delta).rem_euclid(pages);
-        self.book_picker_page.set(next as usize);
+        self.book_picker_testament.set(testament);
     }
 
     // ── Sharing ───────────────────────────────────────────────────────
@@ -392,6 +348,7 @@ impl Store {
             .map(ShareText::Translation)
             .collect();
         batch(|| {
+            self.hebrew_verse.set(None);
             self.overlay.set(Overlay::None);
             self.sharing.set(true);
             self.selected.set(self.default_selection());
@@ -401,6 +358,7 @@ impl Store {
 
     pub fn close_share(&self) {
         batch(|| {
+            self.copied.set(None);
             self.sharing.set(false);
             self.selected.set(BTreeSet::new());
         });
@@ -546,6 +504,7 @@ impl Store {
 
     pub fn open_hebrew(&self, verse: u32) {
         batch(|| {
+            self.close_share();
             self.hebrew_verse.set(Some(verse));
             self.hebrew_word.set(None);
             self.hebrew_section.set(None);

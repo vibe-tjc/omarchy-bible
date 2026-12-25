@@ -5,7 +5,7 @@
 //!
 //! It is not a dialog: the verses stay live behind it, so taps reach them.
 
-use bible_core::{ShareLayout, ShareTarget, ShareText, TranslationId};
+use bible_core::{ShareLayout, SharePayload, ShareTarget, ShareText, TranslationId};
 use nsh_core::prelude::*;
 
 use crate::store::Store;
@@ -13,34 +13,43 @@ use crate::ui::controls::{action_button, chip, label, panel_header};
 use crate::ui::theme::{reader, theme};
 
 pub fn share_panel(store: Store) -> impl IntoElement {
+    let payload = computed(move || store.share_payload());
     view()
         .test_id("share-panel")
-        .w(px(340.0))
-        .h_full()
-        .bg(move || theme().card)
-        .border_l_1()
-        .border_color(move || theme().border)
-        .px_5()
-        .py_4()
-        .gap_4()
+        .flex_1()
+        .min_h(px(0.0))
+        .px_4()
+        .py_3()
+        .gap_2()
         .child(panel_header("分享經文", "share-close", move || {
             store.close_share()
         }))
-        .child(verses_section(store))
-        .child(texts_section(store))
-        .child(target_section(store))
-        .child(when(
-            move || store.share_target.get() != ShareTarget::Spreadsheet,
-            move || layout_section(store),
-        ))
-        .child(preview(store))
-        .child(copy_button(store))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .gap_2()
+                .child(
+                    scroll().max_h(percentage(0.55)).child(
+                        view()
+                            .gap_2()
+                            .child(verses_section(store))
+                            .child(texts_section(store))
+                            .child(target_section(store))
+                            .child(when(
+                                move || store.share_target.get() != ShareTarget::Spreadsheet,
+                                move || layout_section(store),
+                            )),
+                    ),
+                )
+                .child(preview(payload)),
+        )
+        .child(copy_button(store, payload))
 }
 
 fn verses_section(store: Store) -> impl IntoElement {
     view()
         .gap_2()
-        .child(label("經節"))
         .child(
             text(move || SharedString::from(store.share_reference()))
                 .test_id("share-ref")
@@ -48,26 +57,32 @@ fn verses_section(store: Store) -> impl IntoElement {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(reader),
         )
-        .child(label(move || {
-            let n = store.selected.with(|s| s.len());
-            SharedString::from(format!("{n} 節 · 點經文可加入或移除"))
-        }))
         .child(
             view()
                 .flex_row()
-                .gap_1()
-                .child(chip(
-                    "share-all",
-                    "全選",
-                    || false,
-                    move || store.select_all_verses(),
-                ))
-                .child(chip(
-                    "share-clear",
-                    "清除",
-                    || false,
-                    move || store.clear_selection(),
-                )),
+                .items_center()
+                .justify_between()
+                .child(label(move || {
+                    let n = store.selected.with(|s| s.len());
+                    SharedString::from(format!("已選 {n} 節"))
+                }))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_1()
+                        .child(chip(
+                            "share-all",
+                            "全選",
+                            || false,
+                            move || store.select_all_verses(),
+                        ))
+                        .child(chip(
+                            "share-clear",
+                            "清除",
+                            || false,
+                            move || store.clear_selection(),
+                        )),
+                ),
         )
 }
 
@@ -142,7 +157,7 @@ fn layout_section(store: Store) -> impl IntoElement {
     )
 }
 
-fn preview(store: Store) -> impl IntoElement {
+fn preview(payload: Memo<Option<SharePayload>>) -> impl IntoElement {
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -150,7 +165,8 @@ fn preview(store: Store) -> impl IntoElement {
         .child(label("預覽"))
         .child(
             scroll()
-                .flex_shrink(1.0)
+                .test_id("share-preview-area")
+                .flex_1()
                 .min_h(px(0.0))
                 .rounded(move || theme().radius)
                 .bg(move || theme().background)
@@ -159,9 +175,11 @@ fn preview(store: Store) -> impl IntoElement {
                 .child(
                     text(move || {
                         SharedString::from(
-                            store.share_payload().map(|p| p.text).unwrap_or_else(|| {
-                                "選取經節與經文後，這裡會顯示要複製的內容。".into()
-                            }),
+                            payload
+                                .with(|p| p.as_ref().map(|p| p.text.clone()))
+                                .unwrap_or_else(|| {
+                                    "選取經節與經文後，這裡會顯示要複製的內容。".into()
+                                }),
                         )
                     })
                     .test_id("share-preview")
@@ -173,21 +191,22 @@ fn preview(store: Store) -> impl IntoElement {
         )
 }
 
-fn copy_button(store: Store) -> impl IntoElement {
+fn copy_button(store: Store, payload: Memo<Option<SharePayload>>) -> impl IntoElement {
     view().flex_row().justify_end().child(action_button(
         "share-copy",
         move || {
-            let copied = store.copied.with(|c| c.clone());
-            let now = store
-                .share_payload()
-                .map(|p| (store.share_target.get(), p.text));
-            if copied.is_some() && copied == now {
+            if store.copied.with(|last| {
+                last.as_ref().is_some_and(|(target, text)| {
+                    *target == store.share_target.get()
+                        && payload.with(|p| p.as_ref().is_some_and(|p| p.text == *text))
+                })
+            }) {
                 SharedString::from("已複製")
             } else {
                 SharedString::from("複製")
             }
         },
-        move || store.share_payload().is_some(),
+        move || payload.with(Option::is_some),
         move || store.copy_share(),
     ))
 }
