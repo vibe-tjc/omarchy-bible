@@ -66,18 +66,8 @@ pub fn App(props: AppProps) -> impl IntoElement {
             .flex_1()
             .bg(move || ui::theme::theme().background)
             .text_color(move || ui::theme::theme().foreground)
-            .child(
-                when(
-                    move || store.hebrew_verse.get().is_some(),
-                    pages::hebrew::hebrew_screen,
-                )
-                .otherwise(move || {
-                    view()
-                        .flex_1()
-                        .child(pages::reader::reader_screen())
-                        .child(pages::overlays::overlays())
-                }),
-            )
+            .child(pages::reader::reader_screen())
+            .child(pages::overlays::overlays())
     })
 }
 
@@ -111,10 +101,7 @@ fn follow_theme(store: Store) {
 /// The keyboard: `[` `]` chapters, `/` search, `Escape` back out. Ctrl+Q
 /// and Cmd+Q quit through the platform, which keeps them.
 fn shortcuts(store: Store) {
-    let reading = move || {
-        store.hebrew_verse.get_untracked().is_none()
-            && store.overlay.get_untracked() != Overlay::Search
-    };
+    let reading = move || store.overlay.get_untracked() == Overlay::None;
     on_key("[", move |_| {
         if reading() {
             store.prev_chapter();
@@ -126,7 +113,7 @@ fn shortcuts(store: Store) {
         }
     });
     on_key("/", move |_| {
-        if store.hebrew_verse.get_untracked().is_none() {
+        if reading() {
             store.open_overlay(Overlay::Search);
         }
     });
@@ -141,7 +128,7 @@ fn shortcuts(store: Store) {
 }
 
 /// Debug builds only: `OMARCHY_BIBLE_SCREEN` opens a screen at start
-/// (`books`, `chapters`, `search`, `settings`, `select`, `hebrew`, or a
+/// (`books`, `chapters`, `search`, `settings`, `share`, `hebrew`, `focus`, `jump`, or a
 /// reference such as `約3:16`), for screenshots of each screen.
 #[cfg(debug_assertions)]
 fn debug_start_screen(store: Store) {
@@ -153,10 +140,13 @@ fn debug_start_screen(store: Store) {
         "chapters" => store.open_overlay(Overlay::ChapterPicker),
         "search" => store.open_overlay(Overlay::Search),
         "settings" => store.open_overlay(Overlay::Settings),
-        "select" => {
-            store.toggle_select_mode();
-            store.tap_verse(1, bible_core::TranslationId::Cuv1919);
-            store.tap_verse(3, bible_core::TranslationId::Cuv1919);
+        "focus" => store.focused.set(true),
+        "jump" => store.open_overlay(Overlay::Jump),
+        "share" => {
+            store.open_share();
+            for n in [3, 4, 6] {
+                store.tap_verse(n);
+            }
         }
         "hebrew" => {
             store.open_hebrew(1);

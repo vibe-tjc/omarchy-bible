@@ -1,68 +1,205 @@
-//! The reading screen: the header (book chip, chapter navigation, mode and
-//! tool chips, the jump field), the verse list, and the selection bar.
-//!
-//! The verses are a `list`: a chapter can have 176 verses
-//! (Psalm 119), each one to several wrapped lanes. A cell shows other verses
-//! as it is recycled, so everything in it is bound to `at.index()` and keeps
-//! no state of its own; selection lives in the store, keyed by verse and
-//! lane.
-
-use bible_core::{TranslationId, VerseUnit, ViewMode};
+//! One scrolling list keeps translations aligned even when lines wrap differently.
+use super::{hebrew, overlays, share};
+use crate::store::{Overlay, Store, store};
+use crate::ui::controls::{chip, field, label, nav_button, tip};
+use crate::ui::theme::{reader, theme};
+use bible_core::{TranslationId, ViewMode};
 use nsh_core::element::AdaptiveColor;
 use nsh_core::prelude::*;
 
-use crate::store::{Overlay, Store, store};
-use crate::ui::controls::{chip, field, label, nav_button};
-use crate::ui::theme::{reader, theme};
-
 pub fn reader_screen() -> impl IntoElement {
     let store = store();
+    let narrow = signal(false);
+    let width = signal(0.0_f32);
+    let parallel =
+        computed(move || width.get() >= 720.0 && !store.settings.with(|s| s.view_mode.is_single()));
+    let search = move || store.overlay.get() == Overlay::Search;
+    let study = move || store.hebrew_verse.get().is_some();
     view()
         .flex_1()
         .min_w(px(0.0))
-        .child(header(store))
-        .child(verse_list(store))
-        .child(when(store.select_mode, move || select_bar(store)))
+        .on_layout(move |b: &Bounds<Points>| narrow.set(b.size.width.0 < 690.0))
+        .child(
+            when(store.focused, move || {
+                view()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .px_6()
+                    .py_2()
+                    .child(label(move || {
+                        SharedString::from(store.chapter.with(|c| c.0.title_zh()))
+                    }))
+                    .child(chip(
+                        "exit-focus",
+                        "退出專注",
+                        || false,
+                        move || store.focused.set(false),
+                    ))
+            })
+            .otherwise(move || toolbar(store)),
+        )
+        .child(when(
+            move || store.overlay.get() == Overlay::Jump,
+            move || jump(store),
+        ))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .style_with(move |s| {
+                    if narrow.get() {
+                        s.flex_col()
+                    } else {
+                        s.flex_row()
+                    }
+                })
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .min_h(px(0.0))
+                        .items_center()
+                        .on_layout(move |b: &Bounds<Points>| width.set(b.size.width.0))
+                        .child(
+                            view()
+                                .flex_1()
+                                .w_full()
+                                .max_w(move || px(if parallel.get() { 1180.0 } else { 780.0 }))
+                                .child(when(
+                                    move || !store.focused.get(),
+                                    move || heading(store, parallel),
+                                ))
+                                .child(verse_list(store, parallel)),
+                        ),
+                )
+                .child(when(
+                    move || store.sharing.get() || search() || study(),
+                    move || {
+                        view()
+                            .style_with(move |s| {
+                                if narrow.get() {
+                                    s.w_full().h(percentage(0.55)).border_t_1()
+                                } else {
+                                    s.w(px(336.0)).border_l_1()
+                                }
+                            })
+                            .border_color(move || theme().border)
+                            .bg(move || theme().card)
+                            .child(when(store.sharing, move || share::share_panel(store)))
+                            .child(when(search, move || overlays::search_panel(store)))
+                            .child(when(study, hebrew::hebrew_screen))
+                    },
+                )),
+        )
 }
 
-fn header(store: Store) -> impl IntoElement {
+fn toolbar(store: Store) -> View {
+    let overlay = move |id, name, kind| {
+        chip(
+            id,
+            name,
+            move || store.overlay.get() == kind,
+            move || store.toggle_overlay(kind),
+        )
+    };
     view()
-        .px_6()
-        .py_3()
+        .flex_row()
+        .flex_wrap()
+        .justify_between()
+        .items_center()
         .gap_2()
+        .px_4()
+        .py_3()
         .border_b_1()
         .border_color(move || theme().border)
         .child(
             view()
                 .flex_row()
                 .items_center()
-                .gap_2()
-                .child(view().flex_1().min_w(px(0.0)).flex_row().child(chip(
+                .gap_1()
+                .child(nav_button("prev-ch", "‹", "上一章 [", move || {
+                    store.prev_chapter()
+                }))
+                .child(chip(
                     "book-picker-btn",
+                    move || SharedString::from(store.entry().meta.name_zh),
+                    || false,
+                    move || store.open_overlay(Overlay::BookPicker),
+                ))
+                .child(chip(
+                    "chapter-picker-btn",
                     move || {
-                        let entry = store.entry();
                         SharedString::from(format!(
-                            "{} · {}",
-                            entry.meta.testament.label_zh(),
-                            entry.meta.name_zh_short
+                            "{}/{}",
+                            store.chapter.with(|c| c.0.chapter),
+                            store.entry().chapter_count
                         ))
                     },
-                    move || store.overlay.get() == Overlay::BookPicker,
-                    move || store.toggle_overlay(Overlay::BookPicker),
-                )))
-                .child(chapter_nav(store))
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex_row()
-                        .justify_end()
-                        .child(header_controls(store)),
-                ),
+                    || false,
+                    move || store.open_overlay(Overlay::ChapterPicker),
+                ))
+                .child(nav_button("next-ch", "›", "下一章 ]", move || {
+                    store.next_chapter()
+                }))
+                .child(overlay("toggle-jump", "跳轉", Overlay::Jump)),
         )
-        .child(label(move || {
-            SharedString::from(store.settings.with(|s| s.view_mode.header_label()))
-        }))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .children(TranslationId::ALL.iter().map(move |&id| {
+                    chip(
+                        if id.is_cjk() {
+                            "mode-single"
+                        } else {
+                            "single-KJV"
+                        },
+                        if id.is_cjk() { "和合本" } else { "KJV" },
+                        move || store.settings.with(|s| s.view_mode == ViewMode::single(id)),
+                        move || store.set_view_mode(ViewMode::single(id)),
+                    )
+                }))
+                .child(chip(
+                    "mode-compare",
+                    "對照",
+                    move || !store.settings.with(|s| s.view_mode.is_single()),
+                    move || store.set_view_mode(ViewMode::default()),
+                )),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(overlay("open-search", "搜尋", Overlay::Search))
+                .child(chip(
+                    "toggle-share",
+                    "分享",
+                    move || store.sharing.get(),
+                    move || store.toggle_share(),
+                ))
+                .child(chip(
+                    "focus-mode",
+                    "專注",
+                    || false,
+                    move || {
+                        store.close_share();
+                        store.close_overlay();
+                        store.hebrew_verse.set(None);
+                        store.focused.set(true);
+                    },
+                ))
+                .child(overlay("open-settings", "設定", Overlay::Settings)),
+        )
+}
+
+fn jump(store: Store) -> View {
+    view()
+        .px_6()
+        .pt_3()
+        .gap_1()
         .child(
             view()
                 .flex_row()
@@ -71,370 +208,236 @@ fn header(store: Store) -> impl IntoElement {
                 .child(
                     field(
                         "jump-input",
-                        "1:3:5 / 約3:16",
+                        "約3:16 / John 3:16 / 1:3:5",
                         move || store.jump_draft.get(),
-                        move |text| store.set_jump_draft(text),
+                        move |value| store.set_jump_draft(value),
                         move || store.submit_jump(),
                     )
                     .flex_1()
                     .label("跳轉到經文")
-                    .style_when(store.jump_error, |s| {
-                        s.border_color(move || theme().destructive)
-                    }),
+                    .auto_focus(true),
                 )
                 .child(chip(
                     "jump-go",
-                    "跳轉",
+                    "前往",
                     || false,
                     move || store.submit_jump(),
                 )),
         )
         .child(when(store.jump_error, || {
             text("找不到這段經文，試試「約3:16」或「1:3:5」")
-                .text_xs()
+                .text_sm()
                 .text_color(move || theme().destructive)
         }))
 }
 
-fn chapter_nav(store: Store) -> impl IntoElement {
+fn heading(store: Store, parallel: Memo<bool>) -> View {
     view()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .child(nav_button("prev-ch", "‹", "上一章 [", move || {
-            store.prev_chapter()
-        }))
-        .child(
-            text(move || {
-                let count = store.entry().chapter_count;
-                let chapter = store.chapter.with(|c| c.0.chapter);
-                SharedString::from(format!("{chapter}/{count}"))
-            })
-            .test_id("chapter-position")
-            .min_w(px(52.0))
-            .text_center()
-            .text_sm()
-            .tabular_nums()
-            .text_color(move || theme().muted_foreground),
-        )
-        .child(chip(
-            "chapter-picker-btn",
-            "章",
-            move || store.overlay.get() == Overlay::ChapterPicker,
-            move || store.toggle_overlay(Overlay::ChapterPicker),
-        ))
-        .child(nav_button("next-ch", "›", "下一章 ]", move || {
-            store.next_chapter()
-        }))
-}
-
-fn header_controls(store: Store) -> impl IntoElement {
-    let is_single = move || store.settings.with(|s| s.view_mode.is_single());
-    let current_single = move || {
-        store.settings.with(|s| match &s.view_mode {
-            ViewMode::Single(id) => *id,
-            ViewMode::Compare(ids) => ids.first().copied().unwrap_or(TranslationId::Cuv1919),
-        })
-    };
-    view()
-        .flex_row()
-        .items_center()
-        .gap_2()
+        .px_6()
+        .pt_5()
+        .pb_3()
+        .gap_3()
         .child(
             view()
                 .flex_row()
-                .gap_1()
-                .child(chip("mode-single", "單語", is_single, move || {
-                    store.set_view_mode(ViewMode::single(untracked(current_single)))
-                }))
-                .child(chip(
-                    "mode-compare",
-                    "對照",
-                    move || !is_single(),
-                    move || store.set_view_mode(ViewMode::default()),
-                )),
+                .items_center()
+                .gap_3()
+                .child(
+                    text(move || {
+                        SharedString::from(store.chapter.with(|c| c.0.chapter.to_string()))
+                    })
+                    .text_size(px(40.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || theme().primary),
+                )
+                .child(
+                    view()
+                        .child(
+                            text(move || SharedString::from(store.entry().meta.name_zh))
+                                .text_xl()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(reader),
+                        )
+                        .child(label(move || {
+                            SharedString::from(store.chapter.with(|c| c.0.book_name_en.clone()))
+                        })),
+                ),
         )
-        .child(when(is_single, move || {
+        .child(when(parallel, || {
             view()
                 .flex_row()
-                .gap_1()
-                .children(TranslationId::ALL.iter().map(move |&id| {
-                    chip(
-                        format!("single-{}", id.label()),
-                        id.label(),
-                        move || current_single() == id,
-                        move || store.set_view_mode(ViewMode::single(id)),
-                    )
-                }))
+                .pl(px(44.0))
+                .gap_8()
+                .child(label("和合本 1919 神版").flex_1())
+                .child(label("King James Version").flex_1())
         }))
-        .child(chip(
-            "toggle-select",
-            "選擇",
-            move || store.select_mode.get(),
-            move || store.toggle_select_mode(),
-        ))
-        .child(chip(
-            "open-search",
-            "搜尋",
-            move || store.overlay.get() == Overlay::Search,
-            move || store.open_overlay(Overlay::Search),
-        ))
-        .child(chip(
-            "open-settings",
-            "設定",
-            move || store.overlay.get() == Overlay::Settings,
-            move || store.toggle_overlay(Overlay::Settings),
-        ))
 }
 
-fn verse_list(store: Store) -> impl IntoElement {
+fn verse_list(store: Store, parallel: Memo<bool>) -> impl IntoElement {
     let rows = element_ref();
-    // A navigation asks for a verse: scroll there once the rows exist.
     effect(move || {
         let (_, verse) = store.scroll_request.get();
-        let index = verse.and_then(|n| {
-            untracked(|| {
+        let index = verse
+            .and_then(|n| {
                 store
                     .chapter
-                    .with(|c| c.0.verses.iter().position(|v| v.number == n))
+                    .with_untracked(|c| c.0.verses.iter().position(|v| v.number == n))
             })
-        });
-        let index = index.unwrap_or(0) as u32;
-        set_timeout(std::time::Duration::from_millis(0), move || {
-            rows.scroll_to_index(index, percentage(0.0), px(0.0), false);
+            .unwrap_or(0) as u32;
+        set_timeout(std::time::Duration::ZERO, move || {
+            rows.scroll_to_index(index, percentage(0.0), px(0.0), false)
         });
     });
     list(
         move || store.chapter.with(|c| c.0.verses.len()),
-        move |at| verse_cell(store, at),
+        move |at| verse_cell(store, at, parallel),
     )
-    // Rows change together with the chapter: identify them by chapter and
-    // verse so a new chapter never reuses the old one's measured heights.
     .keys(move || {
         store.chapter.with(|c| {
-            let (book, chapter) = (c.0.book_id, c.0.chapter);
             c.0.verses
                 .iter()
-                .map(|v| (book, chapter, v.number))
+                .map(|v| (c.0.book_id, c.0.chapter, v.number))
                 .collect::<Vec<_>>()
         })
     })
-    .estimated_item_size(px(96.0))
+    .estimated_item_size(px(80.0))
     .content_padding_x(px(24.0))
     .content_padding_y(px(16.0))
-    .row_gap(px(20.0))
+    .row_gap(px(18.0))
     .test_id("verses")
     .flex_1()
     .element_ref(&rows)
 }
 
-/// One verse's cell. Bound to `at.index()`; holds no state.
-fn verse_cell(store: Store, at: Position) -> impl IntoElement {
+fn verse_cell(store: Store, at: Position, parallel: Memo<bool>) -> impl IntoElement {
     let verse = computed(move || store.chapter.with(|c| c.0.verses.get(at.index()).cloned()));
     let number = move || verse.with(|v| v.as_ref().map_or(0, |v| v.number));
-    let emphasised = move || {
-        let n = number();
-        store.highlight.get() == Some(n) || store.selected.with(|s| s.iter().any(|u| u.number == n))
+    let picked = move || store.sharing.get() && store.selected.with(|s| s.contains(&number()));
+    let study = move || {
+        !store.sharing.get()
+            && verse.with(|v| {
+                v.as_ref()
+                    .and_then(|v| v.hebrew.as_ref())
+                    .is_some_and(|w| !w.is_empty())
+            })
     };
-    let has_hebrew = move || {
-        verse.with(|v| {
-            v.as_ref()
-                .and_then(|v| v.hebrew.as_ref())
-                .is_some_and(|w| !w.is_empty())
-        })
+    let numeral = move || {
+        text(move || SharedString::from(number().to_string()))
+            .tabular_nums()
+            .text_size(move || px(store.settings.with(|s| s.number_px()).min(15.0)))
+            .text_color(move || {
+                if picked() {
+                    theme().primary_foreground
+                } else {
+                    theme().primary
+                }
+            })
     };
-    let num_size = move || px(store.settings.with(|s| s.number_px()));
-
     view()
         .flex_row()
         .items_start()
         .gap_3()
         .rounded(move || theme().radius)
-        .px(move || if emphasised() { px(8.0) } else { px(0.0) })
-        .py(move || if emphasised() { px(4.0) } else { px(0.0) })
         .bg(move || {
-            if emphasised() {
+            if store.hebrew_verse.get().or(store.highlight.get()) == Some(number()) {
                 theme().accent
             } else {
                 AdaptiveColor::TRANSPARENT
             }
         })
         .child(
-            view()
-                .w(move || px((store.settings.with(|s| s.number_px()) * 2.2).max(28.0)))
-                .pt(px(4.0))
-                .gap_1()
-                .items_center()
-                .child(
-                    text(move || SharedString::from(number().to_string()))
-                        .text_size(num_size)
-                        .tabular_nums()
-                        .style_with(move |s| {
-                            if emphasised() {
-                                s.font_weight(FontWeight::SEMIBOLD)
-                            } else {
-                                s
-                            }
-                        })
-                        .text_color(move || theme().primary),
-                )
-                .child(
+            view().w(px(32.0)).items_center().child(
+                when(study, move || {
                     nsh_base::button()
                         .accessibility_label("希伯來文形態")
                         .on_press(move |_: &()| store.open_hebrew(untracked(number)))
-                        .px_1()
-                        .rounded(move || theme().radius)
                         .cursor_pointer()
+                        .rounded_full()
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .items_center()
+                        .justify_center()
                         .hover(|s| s.bg(move || theme().accent))
-                        .style_with(move |s| if has_hebrew() { s } else { s.hidden() })
-                        .child(
-                            text("†")
-                                .tooltip(crate::ui::controls::tip("希伯來文形態"))
-                                .text_sm()
-                                .text_color(move || theme().primary),
-                        ),
-                ),
-        )
-        .child(
-            view().flex_1().min_w(px(0.0)).gap_1().children(
-                TranslationId::ALL
-                    .iter()
-                    .map(move |&id| lane(store, verse, id)),
+                        .child(numeral().tooltip(tip("研讀希伯來文")))
+                })
+                .otherwise(move || {
+                    view()
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .on_press(move || store.tap_verse(untracked(number)))
+                        .border_1()
+                        .border_color(move || {
+                            if store.sharing.get() {
+                                theme().primary
+                            } else {
+                                AdaptiveColor::TRANSPARENT
+                            }
+                        })
+                        .bg(move || {
+                            if picked() {
+                                theme().primary
+                            } else {
+                                AdaptiveColor::TRANSPARENT
+                            }
+                        })
+                        .child(numeral())
+                }),
             ),
         )
-}
-
-/// One translation lane of a verse cell: shown while the view mode
-/// includes it; selectable in select mode.
-fn lane(
-    store: Store,
-    verse: Memo<Option<bible_core::Verse>>,
-    id: TranslationId,
-) -> impl IntoElement {
-    let shown = move || store.settings.with(|s| s.view_mode.lanes().contains(&id));
-    let number = move || verse.with(|v| v.as_ref().map_or(0, |v| v.number));
-    let selected = move || {
-        store
-            .selected
-            .with(|s| s.contains(&VerseUnit::new(number(), id)))
-    };
-    let size = move || {
-        store.settings.with(|s| {
-            if id.is_cjk() {
-                s.chinese_px()
-            } else {
-                s.english_px()
-            }
-        })
-    };
-    view()
-        .flex_row()
-        .items_start()
-        .gap_2()
-        .rounded(move || theme().radius)
-        .px(move || if selected() { px(4.0) } else { px(0.0) })
-        .bg(move || {
-            if selected() {
-                theme().accent
-            } else {
-                AdaptiveColor::TRANSPARENT
-            }
-        })
-        .style_with(move |s| if shown() { s } else { s.hidden() })
-        .on_press(move || store.tap_verse(untracked(number), id))
         .child(
             view()
-                .w(px(16.0))
-                .h(px(16.0))
-                .mt(px(4.0))
-                .rounded(px(3.0))
-                .border_1()
-                .border_color(move || {
-                    if selected() {
-                        theme().primary
-                    } else {
-                        theme().border
-                    }
-                })
-                .bg(move || {
-                    if selected() {
-                        theme().primary
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
-                })
-                .style_with(move |s| {
-                    if store.select_mode.get() {
-                        s
-                    } else {
-                        s.hidden()
-                    }
-                }),
-        )
-        .child(
-            text(move || {
-                SharedString::from(
-                    verse.with(|v| v.as_ref().and_then(|v| v.get(id)).unwrap_or("").to_owned()),
-                )
-            })
-            .flex_1()
-            .min_w(px(0.0))
-            .text_size(move || px(size()))
-            .line_height(move || px((size() * 1.55).round()))
-            .when(id.is_cjk(), |t| {
-                t.font_family(crate::ui::theme::READING_FONT_ZH)
-            })
-            .text_color(move || {
-                if id.is_cjk() {
-                    reader()
-                } else {
-                    theme().foreground
-                }
-            }),
-        )
-}
-
-fn select_bar(store: Store) -> impl IntoElement {
-    view()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_3()
-        .px_6()
-        .py_3()
-        .border_t_1()
-        .border_color(move || theme().border)
-        .bg(move || theme().card)
-        .child(
-            text(move || SharedString::from(store.selection_summary()))
-                .test_id("selection-summary")
                 .flex_1()
                 .min_w(px(0.0))
-                .text_sm()
-                .text_color(reader),
-        )
-        .child(
-            view()
-                .flex_row()
-                .gap_2()
-                .child(chip(
-                    "select-copy",
-                    move || {
-                        // 已複製 for a moment after a copy.
-                        if store.copied.get() > 0 && store.selected.with(|s| !s.is_empty()) {
-                            "已複製".into()
+                .on_press(move || store.tap_verse(untracked(number)))
+                .style_with(move |s| {
+                    if parallel.get() {
+                        s.flex_row().gap_8()
+                    } else {
+                        s.flex_col().gap_1()
+                    }
+                })
+                .children(TranslationId::ALL.iter().map(move |&id| {
+                    let size = move || {
+                        store.settings.with(|s| {
+                            if id.is_cjk() {
+                                s.chinese_px()
+                            } else {
+                                s.english_px()
+                            }
+                        })
+                    };
+                    text(move || {
+                        SharedString::from(
+                            verse.with(|v| {
+                                v.as_ref().and_then(|v| v.get(id)).unwrap_or("").to_owned()
+                            }),
+                        )
+                    })
+                    .min_w(px(0.0))
+                    .style_with(move |s| {
+                        if !store.lanes().contains(&id) {
+                            s.hidden()
+                        } else if parallel.get() {
+                            s.flex_1()
                         } else {
-                            SharedString::from("複製")
+                            s
                         }
-                    },
-                    || false,
-                    move || store.copy_selection(),
-                ))
-                .child(chip(
-                    "select-cancel",
-                    "取消",
-                    || false,
-                    move || store.exit_select_mode(),
-                )),
+                    })
+                    .text_size(move || px(size()))
+                    .line_height(move || px((size() * 1.65).round()))
+                    .when(id.is_cjk(), |t| {
+                        t.font_family(crate::ui::theme::READING_FONT_ZH)
+                    })
+                    .text_color(move || {
+                        if id.is_cjk() {
+                            reader()
+                        } else {
+                            theme().foreground
+                        }
+                    })
+                })),
         )
 }

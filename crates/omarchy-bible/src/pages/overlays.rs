@@ -1,5 +1,5 @@
-//! The overlays over the reader: the book picker, the chapter picker, the
-//! search panel and the settings panel.
+//! The overlays over the reader: the book, chapter and verse picker, the
+//! settings panel. Search is docked next to the reader.
 //!
 //! One is open at a time ([`Overlay`]), each in a `dialog` with a fading
 //! backdrop: Escape and a press on the backdrop close it, and focus returns
@@ -9,37 +9,24 @@
 
 use std::time::Duration;
 
-use bible_core::Testament;
+use bible_core::{BookEntry, Testament};
 use nsh_base::dialog;
 use nsh_core::prelude::*;
 
 use crate::settings::{
     FONT_LARGE, FONT_MEDIUM, FONT_SMALL, ThemePreference, settings_location_note_zh,
 };
-use crate::store::{BOOK_GRID_PAGE_SIZE, Overlay, Store, store};
-use crate::ui::controls::{backdrop, chip, field, label, nav_button, panel, panel_header, tip};
+use crate::store::{Overlay, Store, store};
+use crate::ui::controls::{backdrop, chip, field, label, panel, panel_header, title};
 use crate::ui::theme::{reader, theme};
 
 pub fn overlays() -> impl IntoElement {
     let store = store();
     let open = move |o: Overlay| move || store.overlay.get() == o;
     view()
-        .child(when(open(Overlay::BookPicker), move || {
-            centered(store, 96.0, book_picker(store).w(px(360.0)))
-        }))
+        .child(when(open(Overlay::BookPicker), move || picker(store, None)))
         .child(when(open(Overlay::ChapterPicker), move || {
-            centered(
-                store,
-                120.0,
-                chapter_picker(store).w(px(420.0)).max_h(px(480.0)),
-            )
-        }))
-        .child(when(open(Overlay::Search), move || {
-            centered(
-                store,
-                56.0,
-                search_panel(store).w(px(560.0)).max_h(px(560.0)),
-            )
+            picker(store, Some(store.entry()))
         }))
         .child(when(open(Overlay::Settings), move || {
             settings_drawer(store)
@@ -61,7 +48,30 @@ fn centered(store: Store, top: f32, content: View) -> impl IntoElement {
 
 // ── Book picker ──────────────────────────────────────────────────────
 
-fn book_picker(store: Store) -> View {
+fn picker(store: Store, initial: Option<BookEntry>) -> impl IntoElement {
+    let pending = signal(initial);
+    centered(
+        store,
+        48.0,
+        view()
+            .w(px(620.0))
+            .max_h(percentage(0.92))
+            .child(dynamic(move || {
+                let Some(book) = pending.get() else {
+                    return book_picker(store, pending);
+                };
+                let chapter = signal((book.chapter_count == 1).then_some(1_u32));
+                view()
+                    .flex_shrink(1.0)
+                    .min_h(px(0.0))
+                    .child(dynamic(move || {
+                        number_picker(store, book, pending, chapter)
+                    }))
+            })),
+    )
+}
+
+fn book_picker(store: Store, pending: Signal<Option<BookEntry>>) -> View {
     let testament = move |t: Testament| move || store.book_picker_testament.get() == t;
     panel()
         .test_id("book-picker")
@@ -87,76 +97,36 @@ fn book_picker(store: Store) -> View {
                     move || store.set_book_testament(Testament::New),
                 )),
         )
-        .child(view().gap_1().children((0..4).map(move |row| {
-            view()
-                .flex_row()
-                .justify_between()
-                .gap_1()
-                .children((0..4).map(move |col| book_cell(store, row * 4 + col)))
-        })))
+        .flex_shrink(1.0)
+        .min_h(px(0.0))
         .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .child(nav_button(
-                    "book-page-prev",
-                    "‹",
-                    "上一頁",
-                    move || store.shift_book_page(-1),
-                ))
+            scroll()
+                .flex_shrink(1.0)
+                .min_h(px(0.0))
                 .child(dynamic(move || {
-                    let pages = store.book_pages();
-                    view()
-                        .flex_row()
-                        .gap_1()
-                        .items_center()
-                        .children((0..pages).map(move |i| {
-                            view()
-                                .w(px(8.0))
-                                .h(px(8.0))
-                                .rounded_full()
-                                .label(format!("第 {} 頁", i + 1))
-                                .bg(move || {
-                                    if store.book_picker_page.get() == i {
-                                        theme().primary
-                                    } else {
-                                        theme().border
-                                    }
-                                })
-                                .on_press(move || store.book_picker_page.set(i))
-                        }))
-                }))
-                .child(nav_button(
-                    "book-page-next",
-                    "›",
-                    "下一頁",
-                    move || store.shift_book_page(1),
-                )),
+                    let books = store.books_of(store.book_picker_testament.get());
+                    view().flex_row().flex_wrap().gap_1().children(
+                        books
+                            .into_iter()
+                            .map(move |book| book_cell(store, book, pending)),
+                    )
+                })),
         )
 }
 
-/// The `slot`th cell of the 4×4 grid: a book on the shown page, or empty.
-fn book_cell(store: Store, slot: usize) -> impl IntoElement {
-    debug_assert!(slot < BOOK_GRID_PAGE_SIZE);
-    let book = computed(move || store.book_page().get(slot).copied().flatten());
-    let current = move || {
-        book.get()
-            .is_some_and(|b| b.index == store.book_index.get())
-    };
-    let name = move || book.get().map_or("", |b| b.meta.name_zh_short);
+fn book_cell(
+    store: Store,
+    book: BookEntry,
+    pending: Signal<Option<BookEntry>>,
+) -> impl IntoElement {
+    let current = move || book.index == store.book_index.get();
     nsh_base::button()
-        .disabled(move || book.get().is_none())
-        .accessibility_label(move || book.get().map(|b| SharedString::from(b.meta.name_zh)))
-        .on_press(move |_: &()| {
-            if let Some(b) = book.get_untracked() {
-                store.goto(b.index, 1, None);
-            }
-        })
-        .w(px(72.0))
-        .h(px(44.0))
-        .items_center()
+        .accessibility_label(book.meta.name_zh)
+        .on_press(move |_: &()| pending.set(Some(book)))
+        .w(px(113.0))
+        .h(px(38.0))
+        .px_1()
+        .items_start()
         .justify_center()
         .rounded(move || theme().radius)
         .cursor_pointer()
@@ -170,83 +140,145 @@ fn book_cell(store: Store, slot: usize) -> impl IntoElement {
         .hover(|s| s.bg(move || theme().accent))
         .active(|s| s.opacity(0.75))
         .focus(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(
-            text(move || SharedString::from(name()))
-                .tooltip(tip(move || {
-                    book.get()
-                        .map_or(SharedString::default(), |b| b.meta.name_zh.into())
-                }))
-                .text_sm()
-                .text_color(move || {
-                    if current() {
-                        theme().primary
-                    } else {
-                        theme().muted_foreground
-                    }
-                }),
-        )
+        .child(text(book.meta.name_zh).text_sm().text_color(move || {
+            if current() {
+                theme().primary
+            } else {
+                theme().foreground
+            }
+        }))
 }
 
-// ── Chapter picker ───────────────────────────────────────────────────
+// ── Chapter and verse picker ─────────────────────────────────────────
 
-fn chapter_picker(store: Store) -> View {
+fn number_picker(
+    store: Store,
+    book: BookEntry,
+    pending: Signal<Option<BookEntry>>,
+    chapter: Signal<Option<u32>>,
+) -> View {
+    let selected = chapter.get();
+    let (heading, unit, id, numbers) = match selected {
+        Some(n) => {
+            let data = store
+                .bible()
+                .load_chapter_at(book.index, n)
+                .expect("chapter from catalog");
+            (
+                format!("{} 第 {n} 章", book.meta.name_zh),
+                "節",
+                "pick-verse",
+                data.verses.iter().map(|v| v.number).collect::<Vec<_>>(),
+            )
+        }
+        None => (
+            book.meta.name_zh.to_owned(),
+            "章",
+            "chapter",
+            (1..=book.chapter_count).collect(),
+        ),
+    };
+    let current =
+        (store.book_index.get() == book.index).then(|| store.chapter.with(|c| c.0.chapter));
+    let marked = match selected {
+        Some(n) if current == Some(n) => store.highlight.get(),
+        Some(_) => None,
+        None => current,
+    };
     panel()
-        .test_id("chapter-picker")
-        .child(panel_header(
-            "選擇章節",
-            "chapter-picker-close",
-            move || store.close_overlay(),
-        ))
+        .flex_shrink(1.0)
+        .min_h(px(0.0))
+        .test_id(if selected.is_some() {
+            "verse-picker"
+        } else {
+            "chapter-picker"
+        })
         .child(
-            scroll()
-                .flex_shrink(1.0)
-                .min_h(px(0.0))
-                .child(dynamic(move || {
-                    let count = store.entry().chapter_count;
-                    untracked(|| {
-                        view()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap_1()
-                            .children((1..=count).map(move |n| {
-                                let current = move || store.chapter.with(|c| c.0.chapter) == n;
-                                nsh_base::button()
-                                    .accessibility_label(format!("第 {n} 章"))
-                                    .on_press(move |_: &()| store.goto_chapter(n))
-                                    .w(px(40.0))
-                                    .h(px(36.0))
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(move || theme().radius)
-                                    .cursor_pointer()
-                                    .bg(move || {
-                                        if current() {
-                                            theme().accent
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(title(heading))
+                .child(chip(
+                    "picker-close",
+                    "關閉",
+                    || false,
+                    move || store.close_overlay(),
+                )),
+        )
+        .child({
+            let mut row = view().flex_row().items_center().gap_2();
+            if selected.is_some() && book.chapter_count > 1 {
+                row = row.child(chip(
+                    "back-to-chapters",
+                    "‹ 重選章",
+                    || false,
+                    move || chapter.set(None),
+                ));
+            } else {
+                row = row.child(chip(
+                    "back-to-books",
+                    "‹ 重選書卷",
+                    || false,
+                    move || pending.set(None),
+                ));
+            }
+            row = row.child(label(format!("選{unit} · 共 {} {unit}", numbers.len())));
+            if let Some(n) = selected {
+                row = row.child(view().flex_1()).child(chip(
+                    "whole-chapter",
+                    "讀整章",
+                    || true,
+                    move || store.goto(book.index, n, None),
+                ));
+            }
+            row
+        })
+        .child(
+            scroll().flex_shrink(1.0).min_h(px(0.0)).child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(numbers.into_iter().map(move |n| {
+                        let current = marked == Some(n);
+                        nsh_base::button()
+                            .accessibility_label(format!("第 {n} {unit}"))
+                            .on_press(move |_: &()| match selected {
+                                Some(ch) => store.goto(book.index, ch, Some(n)),
+                                None => chapter.set(Some(n)),
+                            })
+                            .w(px(54.0))
+                            .h(px(36.0))
+                            .items_center()
+                            .justify_center()
+                            .rounded(move || theme().radius)
+                            .cursor_pointer()
+                            .bg(move || {
+                                if current {
+                                    theme().accent
+                                } else {
+                                    theme().card
+                                }
+                            })
+                            .hover(|s| s.bg(move || theme().accent))
+                            .active(|s| s.opacity(0.75))
+                            .focus(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+                            .child(
+                                text(n.to_string())
+                                    .test_id(&format!("{id}-{n}"))
+                                    .text_sm()
+                                    .tabular_nums()
+                                    .text_color(move || {
+                                        if current {
+                                            theme().primary
                                         } else {
-                                            theme().card
+                                            theme().foreground
                                         }
-                                    })
-                                    .hover(|s| s.bg(move || theme().accent))
-                                    .active(|s| s.opacity(0.75))
-                                    .focus(|s| {
-                                        s.outline(px(2.0)).outline_color(move || theme().ring)
-                                    })
-                                    .child(
-                                        text(n.to_string())
-                                            .test_id(&format!("chapter-{n}"))
-                                            .text_sm()
-                                            .tabular_nums()
-                                            .text_color(move || {
-                                                if current() {
-                                                    theme().primary
-                                                } else {
-                                                    theme().muted_foreground
-                                                }
-                                            }),
-                                    )
-                            }))
-                    })
-                })),
+                                    }),
+                            )
+                    })),
+            ),
         )
 }
 
@@ -255,7 +287,7 @@ fn chapter_picker(store: Store) -> View {
 /// Typing debounce, as the GPUI app's.
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(180);
 
-fn search_panel(store: Store) -> View {
+pub fn search_panel(store: Store) -> View {
     // Debounce: each change cancels the last wait (the effect's rerun
     // disposes the task it spawned), so only the last query runs.
     effect(move || {
@@ -281,7 +313,12 @@ fn search_panel(store: Store) -> View {
             format!("{total} 筆").into()
         }
     };
-    panel()
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .px_4()
+        .py_4()
+        .gap_3()
         .test_id("search-panel")
         .child(panel_header("搜尋", "search-close", move || {
             store.close_overlay()
@@ -316,10 +353,8 @@ fn search_panel(store: Store) -> View {
         )
         .child(label(status).test_id("search-status"))
         .child(
-            // Sized by its rows and shrunk to the panel's max height (a
-            // `flex_1` scroll in a panel with no height has none).
             scroll()
-                .flex_shrink(1.0)
+                .flex_1()
                 .min_h(px(0.0))
                 .child(view().gap_1().child(each(
                     move || store.search_hits.with(|h| h.as_ref().clone()),
