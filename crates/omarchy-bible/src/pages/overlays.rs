@@ -14,9 +14,10 @@ use nsh_base::dialog;
 use nsh_core::prelude::*;
 
 use crate::settings::{
-    FONT_LARGE, FONT_MEDIUM, FONT_SMALL, ThemePreference, settings_location_note_zh,
+    FONT_LARGE, FONT_MEDIUM, FONT_SMALL, ThemePreference, default_copy_format,
+    settings_location_note_zh,
 };
-use crate::store::{Overlay, Store, store};
+use crate::store::{Overlay, SEARCH_PAGE_SIZE, Store, store};
 use crate::ui::controls::{backdrop, chip, field, label, panel, panel_header, title};
 use crate::ui::theme::{reader, theme};
 
@@ -288,11 +289,14 @@ fn number_picker(
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(180);
 
 pub fn search_panel(store: Store) -> View {
+    let offset = signal(0_usize);
+    let total = move || store.search_hits.with(|h| h.len());
     // Debounce: each change cancels the last wait (the effect's rerun
     // disposes the task it spawned), so only the last query runs.
     effect(move || {
         let query = store.search_query.get();
-        if query.trim().is_empty() {
+        offset.set(0);
+        if query.trim().is_empty() || !store.search_pending.get() {
             return;
         }
         spawn(async move {
@@ -301,14 +305,21 @@ pub fn search_panel(store: Store) -> View {
         });
     });
     let status = move || -> SharedString {
-        let total = store.search_total.get();
-        let shown = store.search_hits.with(|h| h.len());
+        let total = total();
+        let start = offset.get();
         if store.search_query.with(|q| q.trim().is_empty()) {
             "輸入關鍵字（預設搜尋目前譯本）".into()
+        } else if store.search_pending.get() {
+            "搜尋中…".into()
         } else if total == 0 {
             "沒有符合的經文".into()
-        } else if shown < total {
-            format!("顯示 {shown}／共 {total} 筆").into()
+        } else if total > SEARCH_PAGE_SIZE {
+            format!(
+                "{}–{} / {total} 筆",
+                start + 1,
+                (start + SEARCH_PAGE_SIZE).min(total)
+            )
+            .into()
         } else {
             format!("{total} 筆").into()
         }
@@ -349,19 +360,69 @@ pub fn search_panel(store: Store) -> View {
                     "全部譯本",
                     move || store.search_all_lanes.get(),
                     move || store.set_search_all_lanes(true),
+                ))
+                .child(view().flex_1())
+                .child(when(
+                    move || store.search_query.with(|q| !q.is_empty()),
+                    move || {
+                        chip(
+                            "search-clear",
+                            "清除",
+                            || false,
+                            move || store.set_search_query(""),
+                        )
+                    },
                 )),
         )
-        .child(label(status).test_id("search-status"))
         .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(label(status).test_id("search-status"))
+                .child(view().flex_1())
+                .child(when(
+                    move || offset.get() > 0,
+                    move || {
+                        chip(
+                            "search-prev",
+                            "上一頁",
+                            || false,
+                            move || offset.update(|n| *n -= SEARCH_PAGE_SIZE),
+                        )
+                    },
+                ))
+                .child(when(
+                    move || offset.get() + SEARCH_PAGE_SIZE < total(),
+                    move || {
+                        chip(
+                            "search-next",
+                            "下一頁",
+                            || false,
+                            move || offset.update(|n| *n += SEARCH_PAGE_SIZE),
+                        )
+                    },
+                )),
+        )
+        .child(dynamic(move || {
+            let start = offset.get();
             scroll()
                 .flex_1()
                 .min_h(px(0.0))
                 .child(view().gap_1().child(each(
-                    move || store.search_hits.with(|h| h.as_ref().clone()),
+                    move || {
+                        store.search_hits.with(|h| {
+                            h.iter()
+                                .skip(start)
+                                .take(SEARCH_PAGE_SIZE)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        })
+                    },
                     |hit| (hit.book_index, hit.chapter, hit.verse, hit.translation),
                     move |hit, _| search_row(store, hit),
-                ))),
-        )
+                )))
+        }))
 }
 
 fn search_row(store: Store, hit: ReadSignal<bible_core::SearchHit>) -> impl IntoElement {
@@ -401,6 +462,90 @@ fn search_row(store: Store, hit: ReadSignal<bible_core::SearchHit>) -> impl Into
 
 // ── Settings ─────────────────────────────────────────────────────────
 
+fn copy_settings(store: Store) -> View {
+    let draft = signal(store.settings.with_untracked(|s| s.copy_format.clone()));
+    let save = move || {
+        store.set_copy_format(draft.get_untracked());
+        draft.set(store.settings.with_untracked(|s| s.copy_format.clone()));
+    };
+    view()
+        .gap_2()
+        .child(label("右鍵複製格式"))
+        .child(
+            field(
+                "copy-format",
+                "使用預設格式",
+                move || draft.get(),
+                move |value| draft.set(value.to_owned()),
+                save,
+            )
+            .label("右鍵複製格式"),
+        )
+        .child(label("點選變數加到末尾，或直接編輯上方格式"))
+        .child(
+            view().flex_row().flex_wrap().gap_1().children(
+                [
+                    ("經文", "{經文}"),
+                    ("經文內容", "{經文內容}"),
+                    ("聖經版本", "{聖經版本}"),
+                    ("換行", r"\n"),
+                ]
+                .into_iter()
+                .map(move |(name, token)| {
+                    chip(
+                        format!("copy-{name}"),
+                        name,
+                        || false,
+                        move || draft.update(|s| s.push_str(token)),
+                    )
+                }),
+            ),
+        )
+        .child(label("預覽"))
+        .child(
+            text(move || {
+                let format = draft.get();
+                let number = store
+                    .highlight
+                    .get()
+                    .unwrap_or_else(|| store.chapter.with(|c| c.0.verses[0].number));
+                SharedString::from(store.verse_copy_text(
+                    number,
+                    &if format.trim().is_empty() {
+                        default_copy_format()
+                    } else {
+                        format
+                    },
+                ))
+            })
+            .text_sm()
+            .text_color(reader)
+            .p_3()
+            .rounded(move || theme().radius)
+            .bg(move || theme().background),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(chip(
+                    "copy-reset",
+                    "還原預設",
+                    || false,
+                    move || draft.set(default_copy_format()),
+                ))
+                .child(view().flex_1())
+                .child(
+                    when(
+                        move || store.settings.with(|s| s.copy_format != draft.get()),
+                        move || chip("copy-save", "儲存格式", || true, save),
+                    )
+                    .otherwise(|| label("已儲存")),
+                ),
+        )
+}
+
 /// The settings panel: a drawer on the right edge, full height.
 fn settings_drawer(store: Store) -> impl IntoElement {
     let theme_pref = move || store.settings.with(|s| s.theme);
@@ -427,91 +572,102 @@ fn settings_drawer(store: Store) -> impl IntoElement {
                     store.close_overlay()
                 }))
                 .child(
-                    view()
-                        .gap_2()
-                        .child(label("主題"))
-                        .child(
-                            view().flex_row().flex_wrap().gap_1().children(
-                                [
-                                    ThemePreference::Dark,
-                                    ThemePreference::Light,
-                                    ThemePreference::System,
-                                ]
-                                .into_iter()
-                                .map(move |pref| {
-                                    chip(
-                                        format!("theme-{}", pref.label_zh()),
-                                        pref.label_zh(),
-                                        move || theme_pref() == pref,
-                                        move || store.set_theme(pref),
+                    scroll().flex_1().min_h(px(0.0)).child(
+                        view()
+                            .gap_4()
+                            .child(
+                                view()
+                                    .gap_2()
+                                    .child(label("主題"))
+                                    .child(
+                                        view().flex_row().flex_wrap().gap_1().children(
+                                            [
+                                                ThemePreference::Dark,
+                                                ThemePreference::Light,
+                                                ThemePreference::System,
+                                            ]
+                                            .into_iter()
+                                            .map(
+                                                move |pref| {
+                                                    chip(
+                                                        format!("theme-{}", pref.label_zh()),
+                                                        pref.label_zh(),
+                                                        move || theme_pref() == pref,
+                                                        move || store.set_theme(pref),
+                                                    )
+                                                },
+                                            ),
+                                        ),
                                     )
-                                }),
-                            ),
-                        )
-                        .child(when(
-                            move || theme_pref() == ThemePreference::System,
-                            move || {
-                                label(move || {
-                                    let r = store.resolved.get();
-                                    SharedString::from(r.source.note_zh(r.dark))
-                                })
-                            },
-                        )),
-                )
-                .child(
-                    view()
-                        .gap_2()
-                        .child(label("字體大小"))
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(chip(
-                                    "font-minus",
-                                    "−",
-                                    || false,
-                                    move || store.bump_font(-2),
-                                ))
-                                .child(
-                                    text(move || SharedString::from(format!("{} px", font())))
-                                        .test_id("font-size")
-                                        .min_w(px(56.0))
-                                        .text_sm()
-                                        .tabular_nums()
-                                        .text_color(reader),
-                                )
-                                .child(chip(
-                                    "font-plus",
-                                    "+",
-                                    || false,
-                                    move || store.bump_font(2),
-                                )),
-                        )
-                        .child(
-                            view()
-                                .flex_row()
-                                .gap_1()
-                                .child(chip(
-                                    "font-small",
-                                    "小",
-                                    move || font() == FONT_SMALL,
-                                    move || store.set_font_size(FONT_SMALL),
-                                ))
-                                .child(chip(
-                                    "font-medium",
-                                    "中",
-                                    move || font() == FONT_MEDIUM,
-                                    move || store.set_font_size(FONT_MEDIUM),
-                                ))
-                                .child(chip(
-                                    "font-large",
-                                    "大",
-                                    move || font() == FONT_LARGE,
-                                    move || store.set_font_size(FONT_LARGE),
-                                )),
-                        ),
-                )
-                .child(label(settings_location_note_zh())),
+                                    .child(when(
+                                        move || theme_pref() == ThemePreference::System,
+                                        move || {
+                                            label(move || {
+                                                let r = store.resolved.get();
+                                                SharedString::from(r.source.note_zh(r.dark))
+                                            })
+                                        },
+                                    )),
+                            )
+                            .child(
+                                view()
+                                    .gap_2()
+                                    .child(label("字體大小"))
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(chip(
+                                                "font-minus",
+                                                "−",
+                                                || false,
+                                                move || store.bump_font(-2),
+                                            ))
+                                            .child(
+                                                text(move || {
+                                                    SharedString::from(format!("{} px", font()))
+                                                })
+                                                .test_id("font-size")
+                                                .min_w(px(56.0))
+                                                .text_sm()
+                                                .tabular_nums()
+                                                .text_color(reader),
+                                            )
+                                            .child(chip(
+                                                "font-plus",
+                                                "+",
+                                                || false,
+                                                move || store.bump_font(2),
+                                            )),
+                                    )
+                                    .child(
+                                        view()
+                                            .flex_row()
+                                            .gap_1()
+                                            .child(chip(
+                                                "font-small",
+                                                "小",
+                                                move || font() == FONT_SMALL,
+                                                move || store.set_font_size(FONT_SMALL),
+                                            ))
+                                            .child(chip(
+                                                "font-medium",
+                                                "中",
+                                                move || font() == FONT_MEDIUM,
+                                                move || store.set_font_size(FONT_MEDIUM),
+                                            ))
+                                            .child(chip(
+                                                "font-large",
+                                                "大",
+                                                move || font() == FONT_LARGE,
+                                                move || store.set_font_size(FONT_LARGE),
+                                            )),
+                                    ),
+                            )
+                            .child(copy_settings(store))
+                            .child(label(settings_location_note_zh())),
+                    ),
+                ),
         )
 }

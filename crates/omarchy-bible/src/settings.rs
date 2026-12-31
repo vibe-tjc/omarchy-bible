@@ -16,6 +16,10 @@ pub const FONT_SMALL: u32 = 14;
 pub const FONT_MEDIUM: u32 = 18;
 pub const FONT_LARGE: u32 = 22;
 
+pub fn default_copy_format() -> String {
+    r"{經文}（{聖經版本}）\n{經文內容}".to_owned()
+}
+
 /// User preference. `System` follows the OS / Omarchy appearance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -44,6 +48,8 @@ pub struct AppSettings {
     pub font_size: u32,
     #[serde(default)]
     pub view_mode: ViewMode,
+    #[serde(default = "default_copy_format")]
+    pub copy_format: String,
     /// When true, sidebar shows Traditional Chinese abbreviations (創／太／羅).
     #[serde(default)]
     pub sidebar_abbrev: bool,
@@ -59,6 +65,7 @@ impl Default for AppSettings {
             theme: ThemePreference::Dark,
             font_size: FONT_DEFAULT,
             view_mode: ViewMode::default(),
+            copy_format: default_copy_format(),
             sidebar_abbrev: false,
         }
     }
@@ -68,6 +75,9 @@ impl AppSettings {
     pub fn clamp(mut self) -> Self {
         self.font_size = self.font_size.clamp(FONT_MIN, FONT_MAX);
         self.view_mode = self.view_mode.sanitized();
+        if self.copy_format.trim().is_empty() {
+            self.copy_format = default_copy_format();
+        }
         self
     }
 
@@ -424,7 +434,8 @@ mod tests {
             theme: ThemePreference::System,
             font_size: 20,
             view_mode: ViewMode::single(TranslationId::Kjv),
-            sidebar_abbrev: false,
+            copy_format: "{經文內容}".into(),
+            ..Default::default()
         };
         let json = serde_json::to_string(&settings).expect("serialize");
         assert!(json.contains("system"), "{json}");
@@ -445,7 +456,7 @@ mod tests {
             theme: ThemePreference::Light,
             font_size: 99,
             view_mode: ViewMode::Compare(vec![]),
-            sidebar_abbrev: false,
+            ..Default::default()
         }
         .clamp();
         assert_eq!(huge.font_size, FONT_MAX);
@@ -455,7 +466,7 @@ mod tests {
             theme: ThemePreference::Dark,
             font_size: 1,
             view_mode: ViewMode::single(TranslationId::Cuv1919),
-            sidebar_abbrev: false,
+            ..Default::default()
         }
         .clamp();
         assert_eq!(tiny.font_size, FONT_MIN);
@@ -472,7 +483,7 @@ mod tests {
             theme: ThemePreference::Light,
             font_size: 22,
             view_mode: ViewMode::single(TranslationId::Cuv1919),
-            sidebar_abbrev: false,
+            ..Default::default()
         };
         settings.save_to(&path).expect("save");
         let loaded = AppSettings::load_from(&path);

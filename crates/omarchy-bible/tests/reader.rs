@@ -50,11 +50,11 @@ fn start_at_width(name: &str, settings_json: Option<&str>, width: f32) -> App {
     let root = Root::new::<omarchy_bible::App>(move || omarchy_bible::AppProps {
         settings_path: Some(path.clone().into()).into(),
     });
-    let app = Headless::start(EngineConfig {
-        viewport: Size::new(Points(width), Points(760.0)),
-        ..EngineConfig::new(root)
-    })
-    .unwrap();
+    let mut config = EngineConfig::new(root);
+    config.viewport = Size::new(Points(width), Points(760.0));
+    config.environment.os = nsh_core::platform::Os::Linux;
+    config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    let app = Headless::start(config).unwrap();
     let mut app = App { app, settings };
     // The Bible loads before the first frame: wait for the reader.
     app.wait_for_within("id:verses", std::time::Duration::from_secs(20))
@@ -252,6 +252,57 @@ fn a_bad_reference_says_so_and_stays() -> Result<(), String> {
     // Typing again clears the error.
     app.type_text("id:jump-input", "x")?;
     app.wait_for_gone("text:/^找不到這段經文/", std::time::Duration::from_secs(2))?;
+    Ok(())
+}
+
+#[test]
+fn context_copy_uses_displayed_versions_and_saved_format() -> Result<(), String> {
+    let mut app = start("context-copy");
+    app.right_click("起初，神創造天地。")?;
+    app.choose_menu_item("複製經文")?;
+    assert_eq!(
+        app.screen().clipboard(),
+        Some(
+            "創世記 1:1（和合本 1919 神版）\n起初，神創造天地。\n\n創世記 1:1（KJV）\nIn the beginning God created the heaven and the earth."
+        )
+    );
+    app.press("id:mode-single")?;
+    app.press("id:open-settings")?;
+    app.clear("id:copy-format")?;
+    let template = r"{經文內容}\n【{經文} / {聖經版本}】";
+    app.type_text("id:copy-format", template)?;
+    let expected = "起初，神創造天地。\n【創世記 1:1 / 和合本 1919 神版】";
+    app.wait_for(expected)?;
+    app.press("id:copy-save")?;
+    app.press("id:settings-close")?;
+    app.wait_for_gone("id:settings-panel", std::time::Duration::from_secs(2))?;
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&app.settings).unwrap()).unwrap();
+    assert_eq!(saved["copy_format"], template);
+    app.right_click("起初，神創造天地。")?;
+    app.choose_menu_item("複製經文")?;
+    assert_eq!(app.screen().clipboard(), Some(expected));
+    Ok(())
+}
+
+#[test]
+fn search_pages_clear_and_immediate_submit() -> Result<(), String> {
+    let mut app = start("search-pages");
+    app.press("id:open-search")?;
+    app.type_text("id:search-input", "神")?;
+    app.wait_for("id:search-next")?;
+    app.press("id:search-next")?;
+    app.wait_for("id:search-prev")?;
+    app.wait_for("創世記 2:8")?;
+    app.press("id:single-KJV")?;
+    app.wait_for("沒有符合的經文")?;
+    app.press("id:mode-single")?;
+    app.wait_for("創世記 1:1")?;
+    app.press("id:search-clear")?;
+    app.wait_for("輸入關鍵字（預設搜尋目前譯本）")?;
+    app.type_text("id:search-input", "神愛世人")?;
+    app.submit("id:search-input")?;
+    app.wait_for("3/21")?;
     Ok(())
 }
 

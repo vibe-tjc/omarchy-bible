@@ -18,8 +18,7 @@ use crate::settings::{
     AppSettings, FONT_MAX, FONT_MIN, ResolvedTheme, ThemePreference, resolve_theme,
 };
 
-/// Results shown in the search panel; the total is still reported.
-pub const SEARCH_DISPLAY_CAP: usize = 80;
+pub const SEARCH_PAGE_SIZE: usize = 30;
 
 /// The open accordion section of the Hebrew word detail (at most one).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +92,7 @@ pub struct Store {
     pub search_query: Signal<String>,
     pub search_all_lanes: Signal<bool>,
     pub search_hits: Signal<Arc<Vec<SearchHit>>>,
-    pub search_total: Signal<usize>,
+    pub search_pending: Signal<bool>,
     pub book_picker_testament: Signal<Testament>,
     pub jump_draft: Signal<String>,
     pub jump_error: Signal<bool>,
@@ -142,7 +141,7 @@ impl Store {
             search_query: signal(String::new()),
             search_all_lanes: signal(false),
             search_hits: signal(Arc::new(Vec::new())),
-            search_total: signal(0),
+            search_pending: signal(false),
             book_picker_testament: signal(Testament::Old),
             jump_draft: signal(String::new()),
             jump_error: signal(false),
@@ -427,6 +426,30 @@ impl Store {
             .with(|c| share_payload(&c.0, &numbers, &options))
     }
 
+    pub fn verse_copy_text(&self, number: u32, template: &str) -> String {
+        let lanes = self.lanes();
+        self.chapter.with(|c| {
+            let Some(verse) = c.0.verses.iter().find(|v| v.number == number) else {
+                return String::new();
+            };
+            let reference = format_ref_zh(&c.0, &[number]);
+            lanes
+                .into_iter()
+                .filter_map(|id| {
+                    let body = verse.get(id)?;
+                    Some(
+                        template
+                            .replace(r"\n", "\n")
+                            .replace("{經文}", &reference)
+                            .replace("{聖經版本}", id.label())
+                            .replace("{經文內容}", body),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        })
+    }
+
     pub fn copy_share(&self) {
         let Some(payload) = untracked(|| self.share_payload()) else {
             return;
@@ -452,18 +475,21 @@ impl Store {
     // ── Search ────────────────────────────────────────────────────────
 
     pub fn set_search_query(&self, text: &str) {
-        self.search_query.set(text.to_owned());
-        if text.trim().is_empty() {
-            batch(|| {
-                self.search_hits.set(Arc::new(Vec::new()));
-                self.search_total.set(0);
-            });
-        }
+        batch(|| {
+            self.search_query.set(text.to_owned());
+            self.invalidate_search();
+        });
+    }
+
+    fn invalidate_search(&self) {
+        self.search_pending
+            .set(self.search_query.with_untracked(|q| !q.trim().is_empty()));
+        self.search_hits.set(Arc::new(Vec::new()));
     }
 
     pub fn set_search_all_lanes(&self, all: bool) {
         self.search_all_lanes.set(all);
-        self.run_search();
+        self.invalidate_search();
     }
 
     /// Searches now (the panel debounces typing before calling this).
@@ -479,10 +505,8 @@ impl Store {
         };
         let hits = self.bible.with(|b| b.search(&query, &lanes));
         batch(|| {
-            self.search_total.set(hits.len());
-            self.search_hits.set(Arc::new(
-                hits.into_iter().take(SEARCH_DISPLAY_CAP).collect(),
-            ));
+            self.search_pending.set(false);
+            self.search_hits.set(Arc::new(hits));
         });
     }
 
@@ -494,6 +518,9 @@ impl Store {
     }
 
     pub fn open_first_hit(&self) {
+        if self.search_pending.get_untracked() {
+            self.run_search();
+        }
         let first = self.search_hits.with_untracked(|h| h.first().cloned());
         if let Some(hit) = first {
             self.open_hit(&hit);
@@ -589,6 +616,10 @@ impl Store {
         self.update_settings(|s| s.theme = theme);
     }
 
+    pub fn set_copy_format(&self, format: String) {
+        self.update_settings(|s| s.copy_format = format);
+    }
+
     pub fn set_font_size(&self, size: u32) {
         self.update_settings(|s| s.font_size = size);
     }
@@ -600,6 +631,9 @@ impl Store {
 
     pub fn set_view_mode(&self, mode: ViewMode) {
         self.update_settings(|s| s.view_mode = mode.sanitized());
+        if !self.search_all_lanes.get_untracked() {
+            self.invalidate_search();
+        }
     }
 
     /// Re-reads the system appearance and the Omarchy theme; updates the

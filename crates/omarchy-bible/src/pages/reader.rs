@@ -5,6 +5,7 @@ use crate::ui::controls::{chip, field, label, nav_button, tip};
 use crate::ui::theme::{reader, theme};
 use bible_core::{TranslationId, ViewMode};
 use nsh_core::element::AdaptiveColor;
+use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::prelude::*;
 
 pub fn reader_screen() -> impl IntoElement {
@@ -337,6 +338,20 @@ fn verse_cell(store: Store, at: Position, parallel: Memo<bool>) -> impl IntoElem
         .flex_row()
         .items_start()
         .gap_3()
+        .on_context_menu(move |_: &ContextMenuEvent| {
+            let value = untracked(|| {
+                store
+                    .settings
+                    .with(|s| store.verse_copy_text(number(), &s.copy_format))
+            });
+            if !value.trim().is_empty() {
+                drop(popup_menu(vec![MenuItem::new("複製經文").on_select(
+                    move || {
+                        let _ = set_clipboard_text(value.clone());
+                    },
+                )]));
+            }
+        })
         .rounded(move || theme().radius)
         .bg(move || {
             if store.hebrew_verse.get().or(store.highlight.get()) == Some(number()) {
