@@ -20,8 +20,7 @@ impl ShareText {
     /// The short name shown on the chip and in references.
     pub fn label(self) -> &'static str {
         match self {
-            ShareText::Translation(TranslationId::Cuv1919) => "和合本",
-            ShareText::Translation(TranslationId::Kjv) => "KJV",
+            ShareText::Translation(id) => id.short_label(),
             ShareText::Hebrew => "希伯來文",
         }
     }

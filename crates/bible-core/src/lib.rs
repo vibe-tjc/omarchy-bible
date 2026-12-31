@@ -50,6 +50,13 @@ impl TranslationId {
         }
     }
 
+    pub fn short_label(self) -> &'static str {
+        match self {
+            TranslationId::Cuv1919 => "和合本",
+            _ => self.label(),
+        }
+    }
+
     /// CJK body text uses the Chinese font size; Latin uses a slightly smaller size.
     pub fn is_cjk(self) -> bool {
         matches!(self, TranslationId::Cuv1919)

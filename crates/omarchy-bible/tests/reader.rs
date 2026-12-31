@@ -374,20 +374,22 @@ fn single_mode_shows_one_lane_and_persists() -> Result<(), String> {
     app.wait_for("請至少選擇一個譯本")?;
     app.press_key("escape")?;
     app.wait_for_gone("id:versions-picker", std::time::Duration::from_secs(2))?;
-    app.wait_for("譯本 2 ▾")?;
+    app.wait_for("對照 ▾")?;
     change_versions(&mut app, &["Kjv"])?;
+    app.wait_for("和合本 ▾")?;
     app.wait_for_gone(
         "In the beginning God created the heaven and the earth.",
         std::time::Duration::from_secs(2),
     )?;
     change_versions(&mut app, &["Cuv1919", "Kjv"])?;
+    app.wait_for("KJV ▾")?;
     app.wait_for("In the beginning God created the heaven and the earth.")?;
     app.wait_for_gone("起初，神創造天地。", std::time::Duration::from_secs(2))?;
     let saved = std::fs::read_to_string(&app.settings).map_err(|e| e.to_string())?;
     assert!(saved.contains("\"kjv\""), "{saved}");
     change_versions(&mut app, &["Cuv1919"])?;
     app.wait_for("起初，神創造天地。")?;
-    app.wait_for("譯本 2 ▾")?;
+    app.wait_for("對照 ▾")?;
     Ok(())
 }
 

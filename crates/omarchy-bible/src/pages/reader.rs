@@ -3,7 +3,7 @@ use super::{hebrew, overlays, share};
 use crate::store::{Overlay, Store, store};
 use crate::ui::controls::{chip, field, label, nav_button, tip};
 use crate::ui::theme::{reader, theme};
-use bible_core::TranslationId;
+use bible_core::{TranslationId, ViewMode};
 use nsh_core::element::AdaptiveColor;
 use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::prelude::*;
@@ -154,7 +154,13 @@ fn toolbar(store: Store) -> View {
         )
         .child(chip(
             "versions",
-            move || SharedString::from(format!("譯本 {} ▾", store.lanes().len())),
+            move || {
+                let name = store.settings.with(|s| match &s.view_mode {
+                    ViewMode::Single(id) => id.short_label(),
+                    ViewMode::Compare(_) => "對照",
+                });
+                SharedString::from(format!("{name} ▾"))
+            },
             move || matches!(store.overlay.get(), Overlay::Versions { .. }),
             move || {
                 store.open_overlay(Overlay::Versions {
