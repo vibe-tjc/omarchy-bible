@@ -3,7 +3,7 @@ use super::{hebrew, overlays, share};
 use crate::store::{Overlay, Store, store};
 use crate::ui::controls::{chip, field, label, nav_button, tip};
 use crate::ui::theme::{reader, theme};
-use bible_core::{TranslationId, ViewMode};
+use bible_core::TranslationId;
 use nsh_core::element::AdaptiveColor;
 use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::prelude::*;
@@ -12,9 +12,16 @@ pub fn reader_screen() -> impl IntoElement {
     let store = store();
     let narrow = signal(false);
     let width = signal(0.0_f32);
-    let parallel =
-        computed(move || width.get() >= 720.0 && !store.settings.with(|s| s.view_mode.is_single()));
-    let search = move || store.overlay.get() == Overlay::Search;
+    let parallel = computed(move || {
+        let count = store.settings.with(|s| s.view_mode.lane_count());
+        count > 1 && width.get() >= 360.0 * count as f32
+    });
+    let search = move || {
+        matches!(
+            store.overlay.get(),
+            Overlay::Search | Overlay::Versions { over_search: true }
+        )
+    };
     let study = move || store.hebrew_verse.get().is_some();
     view()
         .flex_1()
@@ -145,30 +152,16 @@ fn toolbar(store: Store) -> View {
                 }))
                 .child(overlay("toggle-jump", "跳轉", Overlay::Jump)),
         )
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .children(TranslationId::ALL.iter().map(move |&id| {
-                    chip(
-                        if id.is_cjk() {
-                            "mode-single"
-                        } else {
-                            "single-KJV"
-                        },
-                        if id.is_cjk() { "和合本" } else { "KJV" },
-                        move || store.settings.with(|s| s.view_mode == ViewMode::single(id)),
-                        move || store.set_view_mode(ViewMode::single(id)),
-                    )
-                }))
-                .child(chip(
-                    "mode-compare",
-                    "對照",
-                    move || !store.settings.with(|s| s.view_mode.is_single()),
-                    move || store.set_view_mode(ViewMode::default()),
-                )),
-        )
+        .child(chip(
+            "versions",
+            move || SharedString::from(format!("譯本 {} ▾", store.lanes().len())),
+            move || matches!(store.overlay.get(), Overlay::Versions { .. }),
+            move || {
+                store.open_overlay(Overlay::Versions {
+                    over_search: store.overlay.get_untracked() == Overlay::Search,
+                })
+            },
+        ))
         .child(
             view()
                 .flex_row()
@@ -264,14 +257,26 @@ fn heading(store: Store, parallel: Memo<bool>) -> View {
                         })),
                 ),
         )
-        .child(when(parallel, || {
-            view()
-                .flex_row()
+        .child(
+            when(parallel, move || {
+                view()
+                    .flex_row()
+                    .pl(px(44.0))
+                    .gap_8()
+                    .children(TranslationId::ALL.iter().map(move |&id| {
+                        when(
+                            move || store.lanes().contains(&id),
+                            move || label(id.label()).flex_1(),
+                        )
+                    }))
+            })
+            .otherwise(move || {
+                label(move || {
+                    SharedString::from(store.settings.with(|s| s.view_mode.header_label()))
+                })
                 .pl(px(44.0))
-                .gap_8()
-                .child(label("和合本 1919 神版").flex_1())
-                .child(label("King James Version").flex_1())
-        }))
+            }),
+        )
 }
 
 fn verse_list(store: Store, parallel: Memo<bool>) -> impl IntoElement {

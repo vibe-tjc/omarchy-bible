@@ -66,6 +66,16 @@ fn start(name: &str) -> App {
     start_with(name, None)
 }
 
+fn change_versions(app: &mut App, toggles: &[&str]) -> Result<(), String> {
+    app.press("id:versions")?;
+    for id in toggles {
+        app.press(&format!("id:version-{id}"))?;
+    }
+    app.press("id:versions-apply")?;
+    app.wait_for_gone("id:versions-picker", std::time::Duration::from_secs(2))?;
+    Ok(())
+}
+
 fn position(app: &App) -> String {
     app.screen()
         .texts()
@@ -266,7 +276,7 @@ fn context_copy_uses_displayed_versions_and_saved_format() -> Result<(), String>
             "創世記 1:1（和合本 1919 神版）\n起初，神創造天地。\n\n創世記 1:1（KJV）\nIn the beginning God created the heaven and the earth."
         )
     );
-    app.press("id:mode-single")?;
+    change_versions(&mut app, &["Kjv"])?;
     app.press("id:open-settings")?;
     app.clear("id:copy-format")?;
     let template = r"{經文內容}\n【{經文} / {聖經版本}】";
@@ -294,9 +304,9 @@ fn search_pages_clear_and_immediate_submit() -> Result<(), String> {
     app.press("id:search-next")?;
     app.wait_for("id:search-prev")?;
     app.wait_for("創世記 2:8")?;
-    app.press("id:single-KJV")?;
+    change_versions(&mut app, &["Cuv1919"])?;
     app.wait_for("沒有符合的經文")?;
-    app.press("id:mode-single")?;
+    change_versions(&mut app, &["Kjv", "Cuv1919"])?;
     app.wait_for("創世記 1:1")?;
     app.press("id:search-clear")?;
     app.wait_for("輸入關鍵字（預設搜尋目前譯本）")?;
@@ -329,7 +339,7 @@ fn search_reports_nothing_found_and_scope() -> Result<(), String> {
     app.wait_for("沒有符合的經文")?;
     // English, single CUV lane: no hits; all lanes: hits.
     app.press("id:search-close")?;
-    app.press("id:mode-single")?;
+    change_versions(&mut app, &["Kjv"])?;
     app.press("id:open-search")?;
     app.clear("id:search-input")?;
     app.type_text("id:search-input", "only begotten")?;
@@ -357,16 +367,27 @@ fn escape_closes_the_open_overlay() -> Result<(), String> {
 fn single_mode_shows_one_lane_and_persists() -> Result<(), String> {
     let mut app = start("single");
     app.wait_for("In the beginning God created the heaven and the earth.")?;
-    app.press("id:mode-single")?;
+    assert!(!app.screen().shows("id:version-Kjv"));
+    app.press("id:versions")?;
+    app.press("id:version-Kjv")?;
+    app.press("id:version-Cuv1919")?;
+    app.wait_for("請至少選擇一個譯本")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:versions-picker", std::time::Duration::from_secs(2))?;
+    app.wait_for("譯本 2 ▾")?;
+    change_versions(&mut app, &["Kjv"])?;
     app.wait_for_gone(
         "In the beginning God created the heaven and the earth.",
         std::time::Duration::from_secs(2),
     )?;
-    app.press("id:single-KJV")?;
+    change_versions(&mut app, &["Cuv1919", "Kjv"])?;
     app.wait_for("In the beginning God created the heaven and the earth.")?;
     app.wait_for_gone("起初，神創造天地。", std::time::Duration::from_secs(2))?;
     let saved = std::fs::read_to_string(&app.settings).map_err(|e| e.to_string())?;
     assert!(saved.contains("\"kjv\""), "{saved}");
+    change_versions(&mut app, &["Cuv1919"])?;
+    app.wait_for("起初，神創造天地。")?;
+    app.wait_for("譯本 2 ▾")?;
     Ok(())
 }
 

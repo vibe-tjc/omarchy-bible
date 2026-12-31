@@ -36,6 +36,9 @@ pub enum Overlay {
     None,
     BookPicker,
     ChapterPicker,
+    Versions {
+        over_search: bool,
+    },
     Jump,
     Search,
     Settings,
@@ -284,7 +287,10 @@ impl Store {
     }
 
     pub fn close_overlay(&self) {
-        self.overlay.set(Overlay::None);
+        self.overlay.set(match self.overlay.get_untracked() {
+            Overlay::Versions { over_search: true } => Overlay::Search,
+            _ => Overlay::None,
+        });
     }
 
     /// Dismiss the frontmost control before leaving focused reading.

@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use bible_core::{BookEntry, Testament};
+use bible_core::{BookEntry, Testament, TranslationId, ViewMode};
 use nsh_base::dialog;
 use nsh_core::prelude::*;
 
@@ -18,7 +18,9 @@ use crate::settings::{
     settings_location_note_zh,
 };
 use crate::store::{Overlay, SEARCH_PAGE_SIZE, Store, store};
-use crate::ui::controls::{backdrop, chip, field, label, panel, panel_header, title};
+use crate::ui::controls::{
+    action_button, backdrop, chip, field, label, panel, panel_header, title,
+};
 use crate::ui::theme::{reader, theme};
 
 pub fn overlays() -> impl IntoElement {
@@ -29,6 +31,10 @@ pub fn overlays() -> impl IntoElement {
         .child(when(open(Overlay::ChapterPicker), move || {
             picker(store, Some(store.entry()))
         }))
+        .child(when(
+            move || matches!(store.overlay.get(), Overlay::Versions { .. }),
+            move || versions(store),
+        ))
         .child(when(open(Overlay::Settings), move || {
             settings_drawer(store)
         }))
@@ -45,6 +51,123 @@ fn centered(store: Store, top: f32, content: View) -> impl IntoElement {
         .pt(px(top))
         .child(backdrop(move || store.close_overlay()))
         .child(content.max_w(percentage(0.92)))
+}
+
+fn versions(store: Store) -> impl IntoElement {
+    let draft = signal(untracked(|| store.lanes()));
+    let count = move || draft.with(Vec::len);
+    let rows = TranslationId::ALL.iter().map(move |&id| {
+        let checked = move || draft.with(|ids| ids.contains(&id));
+        nsh_base::checkbox()
+            .checked(checked)
+            .accessibility_label(id.label())
+            .on_change(move |on: &bool| {
+                draft.update(|ids| {
+                    if *on {
+                        ids.push(id);
+                    } else {
+                        ids.retain(|&item| item != id);
+                    }
+                })
+            })
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_3()
+            .rounded(move || theme().radius)
+            .bg(move || {
+                if checked() {
+                    theme().accent
+                } else {
+                    theme().background
+                }
+            })
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.85))
+            .focus(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+            .child(
+                view()
+                    .w(px(20.0))
+                    .h(px(20.0))
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(move || {
+                        if checked() {
+                            theme().primary
+                        } else {
+                            theme().muted_foreground
+                        }
+                    })
+                    .bg(move || {
+                        if checked() {
+                            theme().primary
+                        } else {
+                            theme().background
+                        }
+                    })
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        text(move || if checked() { "✓" } else { "" })
+                            .text_sm()
+                            .text_color(move || theme().primary_foreground),
+                    ),
+            )
+            .child(
+                text(id.label())
+                    .test_id(&format!("version-{id:?}"))
+                    .flex_1()
+                    .text_color(reader),
+            )
+    });
+    centered(
+        store,
+        64.0,
+        panel()
+            .w(px(380.0))
+            .max_h(percentage(0.88))
+            .test_id("versions-picker")
+            .child(panel_header("選擇譯本", "versions-close", move || {
+                store.close_overlay()
+            }))
+            .child(label("勾選一個譯本閱讀，或勾選多個逐節對照。"))
+            .child(
+                scroll()
+                    .flex_shrink(1.0)
+                    .min_h(px(0.0))
+                    .child(view().gap_2().children(rows)),
+            )
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(label(move || {
+                        SharedString::from(match count() {
+                            0 => "請至少選擇一個譯本".to_owned(),
+                            1 => "單一譯本".to_owned(),
+                            n => format!("{n} 個譯本對照"),
+                        })
+                    }))
+                    .child(action_button(
+                        "versions-apply",
+                        "套用",
+                        move || count() > 0,
+                        move || {
+                            let ids = draft.with_untracked(|selected| {
+                                TranslationId::ALL
+                                    .iter()
+                                    .copied()
+                                    .filter(|id| selected.contains(id))
+                                    .collect()
+                            });
+                            store.set_view_mode(ViewMode::compare(ids));
+                            store.close_overlay();
+                        },
+                    )),
+            ),
+    )
 }
 
 // ── Book picker ──────────────────────────────────────────────────────
