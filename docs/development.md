@@ -19,11 +19,23 @@ macOS 需要 14 以上與 Xcode command line tools，`cargo run -p omarchy-bible
 
 `cargo test` 會在真的 NSH 引擎上無頭（headless）跑使用流程（`crates/omarchy-bible/tests/reader.rs`）：換章、跨卷、選書、跳轉、搜尋、Esc、單語／對照、分享經文、設定存檔、希伯來文頁、長章節的列回收。測試各用自己的暫存設定檔，不會動到你的設定。
 
-除錯版可以用 `OMARCHY_BIBLE_SCREEN` 直接開到某個畫面，方便截圖檢查外觀：`books`、`chapters`、`jump`、`focus`、`search`、`settings`、`share`、`hebrew`，或一段經文如 `約3:16`。
+除錯版可以用 `OMARCHY_BIBLE_SCREEN` 直接開到某個畫面，方便截圖檢查外觀：`books`、`chapters`、`jump`、`focus`、`search`、`settings`、`share`、`hebrew`、`daily`，或一段經文如 `約3:16`。
 
 ```bash
 OMARCHY_BIBLE_SCREEN=hebrew cargo run -p omarchy-bible
 ```
+
+## Android
+
+Android 版是同一個閱讀器，用 NSH 的 CLI 打包。CLI 版本要和 `Cargo.toml` 的 NSH 相同（目前 0.10.1），並放上同一個 [release](https://github.com/longbridge/nsh/releases/tag/v0.10.1) 的 `nsh-android.tar.gz`。另外需要 JDK 17 以上、Android SDK 與 NDK，以及 `rustup target add aarch64-linux-android`，並設好 `JAVA_HOME`、`ANDROID_HOME`、`ANDROID_NDK_HOME`。
+
+```bash
+nsh package crates/omarchy-bible --target android --abi arm64-v8a --icon packaging/macos/AppIcon-1024.png --out dist
+```
+
+手機與桌面共用同一套畫面。`ui::controls::touch()` 依裝置類型放大文字並把點按範圍加到 44 pt；複製單節在桌面是右鍵選單，在 Android 是長按，因為 NSH 的 popup menu 只有桌面有。新增操作時兩種裝置都要能完成，只靠滑鼠停留或快捷鍵的功能在手機上用不到。
+
+沒給 `--keystore` 時用這台機器的 debug key 簽章，只適合自己安裝測試；換一台機器打包的 APK 不能直接覆蓋安裝。
 
 ## 專案結構
 
@@ -39,7 +51,7 @@ crates/omarchy-bible  NSH 桌面程式
 data/cuv-kjv.json     對齊後的全書（神版 + KJV，編譯時嵌入）
 data/genesis-1.json   創世記 1 快照
 data/he/              MorphHB 樣本（Gen 1）
-resources/            Linux `.desktop` 等包裝檔（macOS 不使用）
+resources/            Linux `.desktop` 與 66 卷藏書票的圖案（`book-stamps.paths`，每卷一行 SVG path）
 ```
 
 對照閱讀用 translation lane（`TranslationId` 加經文），不是寫死的中英兩個欄位。目前內建兩個 lane：`Cuv1919`、`Kjv`。再加譯本時擴充 lane 與資料即可。
@@ -49,7 +61,7 @@ resources/            Linux `.desktop` 等包裝檔（macOS 不使用）
 - Linux：`~/.config/omarchy-bible/settings.json`（若設定了 `XDG_CONFIG_HOME` 則用該目錄）
 - macOS：`~/Library/Application Support/omarchy-bible/settings.json`
 
-欄位：`theme`（dark / light / system）、`font_size`、`view_mode`。
+欄位：`theme`（dark / light / system / parchment / celadon / olive / midnight）、`font_size`、`view_mode`、`copy_format`，以及每日讀經的 `daily_reading`、`completed`（書卷索引 → 章 → 標記日期）、`reading_position`。
 
 跟隨系統時：
 
@@ -61,7 +73,7 @@ resources/            Linux `.desktop` 等包裝檔（macOS 不使用）
 | 按鍵 | 作用 |
 |------|------|
 | `/` | 開啟搜尋（搜尋開著時可正常輸入斜線） |
-| `Esc` | 先關閉最上層的面板或跳轉欄，再退出專注模式 |
+| `Esc`（Android 返回） | 先關閉最上層的面板或跳轉欄，再退出專注模式 |
 | `[` `]` | 上一章／下一章（專注時可用，搜尋、跳轉、設定、選書或選章時停用） |
 | `Ctrl+Q` / `Cmd+Q` | 結束 |
 

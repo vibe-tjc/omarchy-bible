@@ -9,7 +9,7 @@ use nsh_core::element::AdaptiveColor;
 use nsh_core::prelude::*;
 
 use crate::store::{HebrewSection, Store, store};
-use crate::ui::controls::{chip, label};
+use crate::ui::controls::{TOUCH_TARGET, chip, control_text, label, touch};
 use crate::ui::theme::{reader, theme};
 
 const ROWS: [&str; 4] = ["原文", "音譯", "直譯", "意譯"];
@@ -279,13 +279,13 @@ fn accordion(
                         .justify_between()
                         .px_3()
                         .py_2()
+                        .min_h(move || px(if touch() { TOUCH_TARGET } else { 0.0 }))
                         .cursor_pointer()
                         .hover(|s| s.bg(move || theme().accent))
                         .focus(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                         .child(
-                            text(title)
+                            control_text(title)
                                 .test_id(&format!("hebrew-section-{title}"))
-                                .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(reader),
                         )

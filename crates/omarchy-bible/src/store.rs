@@ -42,6 +42,7 @@ pub enum Overlay {
     Jump,
     Search,
     Settings,
+    Daily,
 }
 
 /// Where the settings are read from and written to. Tests point it at a
@@ -51,6 +52,10 @@ pub struct SettingsFile(pub Option<std::path::PathBuf>);
 
 impl SettingsFile {
     pub fn user() -> Self {
+        // Android has no home directory; the platform gives the app its own.
+        #[cfg(target_os = "android")]
+        return Self(data_dir().map(|dir| dir.join("settings.json")));
+        #[cfg(not(target_os = "android"))]
         Self(Some(AppSettings::config_path()))
     }
 
@@ -105,6 +110,8 @@ pub struct Store {
     /// The text last put on the clipboard, so 複製 can say 已複製 while the
     /// share is unchanged.
     pub copied: Signal<Option<(ShareTarget, String)>>,
+    /// The reference of the verse just copied, while the reader says so.
+    pub copied_verse: Signal<Option<String>>,
     system_dark: Signal<bool>,
 }
 
@@ -122,12 +129,19 @@ impl Store {
     pub fn new(bible: Arc<Bible>, file: SettingsFile, system_dark: bool) -> Self {
         let settings = file.load();
         let resolved = resolve_theme(settings.theme, system_dark);
-        let first = bible.load_chapter_at(0, 1).expect("load 創世記 1");
+        let (index, first) = settings
+            .reading_position
+            .filter(|_| settings.daily_reading)
+            .and_then(|(i, n)| Some((i, bible.load_chapter_at(i, n).ok()?)))
+            .unwrap_or_else(|| {
+                let first = bible.load_chapter_at(0, 1).expect("load 創世記 1");
+                (0, first)
+            });
         let first_verse = first.verses.first().map(|v| v.number);
         Self {
             bible: stored(bible),
             file: stored(file),
-            book_index: signal(0),
+            book_index: signal(index),
             chapter: signal(Arc::new(ChapterData(first))),
             settings: signal(settings),
             resolved: signal(resolved),
@@ -152,6 +166,7 @@ impl Store {
             hebrew_word: signal(None),
             hebrew_section: signal(None),
             copied: signal(None),
+            copied_verse: signal(None),
             system_dark: signal(system_dark),
         }
     }
@@ -199,10 +214,11 @@ impl Store {
             }
             if matches!(
                 self.overlay.get_untracked(),
-                Overlay::BookPicker | Overlay::ChapterPicker | Overlay::Jump
+                Overlay::BookPicker | Overlay::ChapterPicker | Overlay::Jump | Overlay::Daily
             ) {
                 self.overlay.set(Overlay::None);
             }
+            self.remember_position();
         });
     }
 
@@ -293,17 +309,21 @@ impl Store {
         });
     }
 
-    /// Dismiss the frontmost control before leaving focused reading.
-    pub fn escape(&self) {
+    /// Dismisses the frontmost control, then leaves focused reading. False
+    /// when there was nothing to dismiss.
+    pub fn escape(&self) -> bool {
         if self.overlay.get_untracked() != Overlay::None {
             self.close_overlay();
         } else if self.hebrew_verse.get_untracked().is_some() {
             self.close_hebrew();
         } else if self.sharing.get_untracked() {
             self.close_share();
-        } else {
+        } else if self.focused.get_untracked() {
             self.focused.set(false);
+        } else {
+            return false;
         }
+        true
     }
 
     // ── Book picker ───────────────────────────────────────────────────
@@ -454,6 +474,22 @@ impl Store {
                 .collect::<Vec<_>>()
                 .join("\n\n")
         })
+    }
+
+    /// Copies one verse in the saved format and says so.
+    pub fn copy_verse(&self, number: u32) {
+        let value = untracked(|| {
+            self.settings
+                .with(|s| self.verse_copy_text(number, &s.copy_format))
+        });
+        if value.trim().is_empty() {
+            return;
+        }
+        let _ = set_clipboard_text(value);
+        self.copied_verse.set(Some(
+            self.chapter
+                .with_untracked(|c| format_ref_zh(&c.0, &[number])),
+        ));
     }
 
     pub fn copy_share(&self) {
@@ -618,6 +654,90 @@ impl Store {
         });
     }
 
+    // ── 每日讀經 ──────────────────────────────────────────────────────
+
+    pub fn set_daily_reading(&self, on: bool) {
+        self.update_settings(|s| s.daily_reading = on);
+        self.remember_position();
+    }
+
+    /// Saves the open chapter as where to start next time, while 每日讀經
+    /// is on.
+    fn remember_position(&self) {
+        let position = Some(self.position_untracked());
+        if self
+            .settings
+            .with_untracked(|s| s.daily_reading && s.reading_position != position)
+        {
+            self.update_settings(|s| s.reading_position = position);
+        }
+    }
+
+    fn position_untracked(&self) -> (usize, u32) {
+        (
+            self.book_index.get_untracked(),
+            self.chapter.with_untracked(|c| c.0.chapter),
+        )
+    }
+
+    /// Marks the open chapter read today, or takes the mark away.
+    pub fn toggle_read(&self) {
+        let (index, chapter) = self.position_untracked();
+        self.update_settings(|s| {
+            let chapters = s.completed.entry(index).or_default();
+            if chapters.remove(&chapter).is_none() {
+                chapters.insert(chapter, local_today());
+            }
+        });
+    }
+
+    /// Forgets every chapter read, and with them the stamps and badges.
+    pub fn clear_reading_record(&self) {
+        self.update_settings(|s| s.completed.clear());
+    }
+
+    pub fn read_today(&self) -> usize {
+        let today = local_today();
+        self.settings.with(|s| {
+            s.completed
+                .values()
+                .flat_map(|c| c.values())
+                .filter(|date| **date == today)
+                .count()
+        })
+    }
+
+    /// The first chapter of a book not read yet; `None` once it is complete.
+    pub fn first_unread(&self, book_index: usize) -> Option<u32> {
+        self.unread_from(book_index, 1)
+    }
+
+    fn unread_from(&self, book_index: usize, chapter: u32) -> Option<u32> {
+        let count = self
+            .bible
+            .with(|b| b.book_at(book_index).map_or(0, |e| e.chapter_count));
+        self.settings
+            .with(|s| (chapter..=count).find(|&n| !s.is_read(book_index, n)))
+    }
+
+    /// Where to read next: the next unread chapter of the open book, then
+    /// what was skipped in it, then the books after it, around to the first.
+    pub fn next_unread(&self) -> Option<(usize, u32)> {
+        let index = self.book_index.get();
+        let chapter = self.chapter.with(|c| c.0.chapter);
+        let books = self.bible.with(|b| b.len());
+        self.unread_from(index, chapter + 1)
+            .or_else(|| self.unread_from(index, 1).filter(|&n| n != chapter))
+            .map(|n| (index, n))
+            .or_else(|| {
+                (index + 1..books)
+                    .chain(0..index)
+                    .find_map(|i| Some((i, self.first_unread(i)?)))
+            })
+    }
+
+    // ── Theme and text ────────────────────────────────────────────────
+
     pub fn set_theme(&self, theme: ThemePreference) {
         self.update_settings(|s| s.theme = theme);
     }
@@ -664,6 +784,11 @@ fn default_section(word: &bible_core::HebrewWord) -> Option<HebrewSection> {
     } else {
         None
     }
+}
+
+/// Today's date where the reader is, as it is saved (`2027-01-01`).
+fn local_today() -> String {
+    chrono::Local::now().date_naive().to_string()
 }
 
 /// The store the root provided. Read while building, never in a listener.

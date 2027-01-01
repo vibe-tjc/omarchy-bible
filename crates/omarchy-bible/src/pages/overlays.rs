@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use bible_core::{BookEntry, Testament, TranslationId, ViewMode};
 use nsh_base::dialog;
+use nsh_core::platform::Idiom;
 use nsh_core::prelude::*;
 
 use crate::settings::{
@@ -19,7 +20,8 @@ use crate::settings::{
 };
 use crate::store::{Overlay, SEARCH_PAGE_SIZE, Store, store};
 use crate::ui::controls::{
-    action_button, backdrop, chip, field, label, panel, panel_header, title,
+    TOUCH_TARGET, action_button, backdrop, chip, control_text, field, label, panel, panel_header,
+    title, touch,
 };
 use crate::ui::theme::{reader, theme};
 
@@ -37,6 +39,9 @@ pub fn overlays() -> impl IntoElement {
         ))
         .child(when(open(Overlay::Settings), move || {
             settings_drawer(store)
+        }))
+        .child(when(open(Overlay::Daily), move || {
+            centered(store, 44.0, super::daily::daily_panel(store))
         }))
 }
 
@@ -247,8 +252,12 @@ fn book_cell(
     nsh_base::button()
         .accessibility_label(book.meta.name_zh)
         .on_press(move |_: &()| pending.set(Some(book)))
-        .w(px(113.0))
-        .h(px(38.0))
+        .style_with(|s| match idiom() {
+            // Two columns, so the longest names fit in larger text.
+            Idiom::Phone => s.w(percentage(0.49)).min_h(px(TOUCH_TARGET)),
+            Idiom::Pad => s.w(px(160.0)).min_h(px(TOUCH_TARGET)),
+            _ => s.w(px(113.0)).h(px(38.0)),
+        })
         .px_1()
         .items_start()
         .justify_center()
@@ -264,7 +273,7 @@ fn book_cell(
         .hover(|s| s.bg(move || theme().accent))
         .active(|s| s.opacity(0.75))
         .focus(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(text(book.meta.name_zh).text_sm().text_color(move || {
+        .child(control_text(book.meta.name_zh).text_color(move || {
             if current() {
                 theme().primary
             } else {
@@ -373,7 +382,7 @@ fn number_picker(
                                 None => chapter.set(Some(n)),
                             })
                             .w(px(54.0))
-                            .h(px(36.0))
+                            .h(move || px(if touch() { TOUCH_TARGET } else { 36.0 }))
                             .items_center()
                             .justify_center()
                             .rounded(move || theme().radius)
@@ -389,9 +398,8 @@ fn number_picker(
                             .active(|s| s.opacity(0.75))
                             .focus(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
                             .child(
-                                text(n.to_string())
+                                control_text(n.to_string())
                                     .test_id(&format!("{id}-{n}"))
-                                    .text_sm()
                                     .tabular_nums()
                                     .text_color(move || {
                                         if current {
@@ -567,8 +575,7 @@ fn search_row(store: Store, hit: ReadSignal<bible_core::SearchHit>) -> impl Into
                 .justify_between()
                 .gap_2()
                 .child(
-                    text(move || SharedString::from(hit.with(|h| h.ref_zh())))
-                        .text_sm()
+                    control_text(move || SharedString::from(hit.with(|h| h.ref_zh())))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(reader),
                 )
@@ -577,13 +584,109 @@ fn search_row(store: Store, hit: ReadSignal<bible_core::SearchHit>) -> impl Into
                 })),
         )
         .child(
-            text(move || SharedString::from(hit.with(|h| h.snippet.clone())))
-                .text_sm()
+            control_text(move || SharedString::from(hit.with(|h| h.snippet.clone())))
                 .text_color(move || theme().foreground),
         )
 }
 
 // ── Settings ─────────────────────────────────────────────────────────
+
+fn daily_settings(store: Store) -> View {
+    let on = move || store.settings.with(|s| s.daily_reading);
+    view()
+        .gap_2()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(label("每日讀經"))
+                .child(
+                    nsh_base::switch()
+                        .test_id("daily-toggle")
+                        .accessibility_label("每日讀經")
+                        .checked(on)
+                        .on_change(move |on: &bool| store.set_daily_reading(*on))
+                        .hit_slop(EdgeInsets::all(px(8.0)))
+                        .cursor_pointer()
+                        .track_class(
+                            "w-11 h-6 p-0.5 rounded-full bg-muted-foreground checked:bg-primary",
+                        )
+                        .thumb_class("w-5 h-5 rounded-full bg-background checked:translate-x-5"),
+                ),
+        )
+        .child(label(
+            "標記已讀、收集 66 卷藏書票，並從上次的章節開始。關閉後保留紀錄。",
+        ))
+        .child(when(
+            move || store.settings.with(|s| s.read_count() > 0),
+            move || clear_record(store),
+        ))
+}
+
+/// 清除讀經紀錄, which asks once more: it cannot be undone.
+fn clear_record(store: Store) -> View {
+    let asking = signal(false);
+    view().items_start().child(
+        when(asking, move || {
+            view()
+                .gap_1()
+                .child(
+                    text(move || {
+                        format!(
+                            "要清除 {} 章已讀紀錄和所有藏書票嗎？清除後無法復原。",
+                            store.settings.with(|s| s.read_count())
+                        )
+                    })
+                    .text_sm()
+                    .text_color(move || theme().destructive),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_1()
+                        .child(chip(
+                            "daily-clear-cancel",
+                            "取消",
+                            || false,
+                            move || asking.set(false),
+                        ))
+                        .child(chip(
+                            "daily-clear-confirm",
+                            "確定清除",
+                            || true,
+                            move || store.clear_reading_record(),
+                        )),
+                )
+        })
+        .otherwise(move || {
+            chip(
+                "daily-clear",
+                "清除讀經紀錄",
+                || true,
+                move || asking.set(true),
+            )
+        }),
+    )
+}
+
+/// What the screen itself does not show: gestures, or the mouse and keys.
+fn operation_hints() -> &'static str {
+    if touch() {
+        "操作：長按經文複製；點舊約節數研讀希伯來文；返回手勢關閉面板。"
+    } else {
+        "操作：右鍵經文複製；點舊約節數研讀希伯來文；[ ] 換章、/ 搜尋、Esc 關閉面板。"
+    }
+}
+
+/// How a verse is copied here, in the name of its format.
+fn copy_format_name() -> &'static str {
+    if touch() {
+        "長按經文的複製格式"
+    } else {
+        "右鍵複製格式"
+    }
+}
 
 fn copy_settings(store: Store) -> View {
     let draft = signal(store.settings.with_untracked(|s| s.copy_format.clone()));
@@ -593,7 +696,7 @@ fn copy_settings(store: Store) -> View {
     };
     view()
         .gap_2()
-        .child(label("右鍵複製格式"))
+        .child(label(copy_format_name()))
         .child(
             field(
                 "copy-format",
@@ -602,7 +705,7 @@ fn copy_settings(store: Store) -> View {
                 move |value| draft.set(value.to_owned()),
                 save,
             )
-            .label("右鍵複製格式"),
+            .label(copy_format_name()),
         )
         .child(label("點選變數加到末尾，或直接編輯上方格式"))
         .child(
@@ -689,7 +792,8 @@ fn settings_drawer(store: Store) -> impl IntoElement {
                 .border_l_1()
                 .border_color(move || theme().border)
                 .px_5()
-                .py_4()
+                .pt_4()
+                .pb_keyboard_plus(px(16.0))
                 .gap_4()
                 .child(panel_header("設定", "settings-close", move || {
                     store.close_overlay()
@@ -702,26 +806,16 @@ fn settings_drawer(store: Store) -> impl IntoElement {
                                 view()
                                     .gap_2()
                                     .child(label("主題"))
-                                    .child(
-                                        view().flex_row().flex_wrap().gap_1().children(
-                                            [
-                                                ThemePreference::Dark,
-                                                ThemePreference::Light,
-                                                ThemePreference::System,
-                                            ]
-                                            .into_iter()
-                                            .map(
-                                                move |pref| {
-                                                    chip(
-                                                        format!("theme-{}", pref.label_zh()),
-                                                        pref.label_zh(),
-                                                        move || theme_pref() == pref,
-                                                        move || store.set_theme(pref),
-                                                    )
-                                                },
-                                            ),
-                                        ),
-                                    )
+                                    .child(view().flex_row().flex_wrap().gap_1().children(
+                                        ThemePreference::ALL.into_iter().map(move |pref| {
+                                            chip(
+                                                format!("theme-{}", pref.label_zh()),
+                                                pref.label_zh(),
+                                                move || theme_pref() == pref,
+                                                move || store.set_theme(pref),
+                                            )
+                                        }),
+                                    ))
                                     .child(when(
                                         move || theme_pref() == ThemePreference::System,
                                         move || {
@@ -788,7 +882,9 @@ fn settings_drawer(store: Store) -> impl IntoElement {
                                             )),
                                     ),
                             )
+                            .child(daily_settings(store))
                             .child(copy_settings(store))
+                            .child(label(operation_hints()))
                             .child(label(settings_location_note_zh())),
                     ),
                 ),

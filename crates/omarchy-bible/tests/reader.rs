@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use nsh_core::platform::{Idiom, Os};
 use nsh_engine::{EngineConfig, Points, Root, Size};
 use nsh_testing::Headless;
 
@@ -38,6 +39,14 @@ fn start_with(name: &str, settings_json: Option<&str>) -> App {
 }
 
 fn start_at_width(name: &str, settings_json: Option<&str>, width: f32) -> App {
+    start_on(name, settings_json, width, Os::Linux, Idiom::Desktop)
+}
+
+fn start_phone(name: &str) -> App {
+    start_on(name, None, 411.0, Os::Android, Idiom::Phone)
+}
+
+fn start_on(name: &str, settings_json: Option<&str>, width: f32, os: Os, idiom: Idiom) -> App {
     let dir =
         std::env::temp_dir().join(format!("omarchy-bible-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -52,8 +61,8 @@ fn start_at_width(name: &str, settings_json: Option<&str>, width: f32) -> App {
     });
     let mut config = EngineConfig::new(root);
     config.viewport = Size::new(Points(width), Points(760.0));
-    config.environment.os = nsh_core::platform::Os::Linux;
-    config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+    config.environment.os = os;
+    config.environment.idiom = idiom;
     let app = Headless::start(config).unwrap();
     let mut app = App { app, settings };
     // The Bible loads before the first frame: wait for the reader.
@@ -296,6 +305,84 @@ fn context_copy_uses_displayed_versions_and_saved_format() -> Result<(), String>
 }
 
 #[test]
+fn holding_a_verse_copies_it_on_a_phone_only() -> Result<(), String> {
+    let gone = std::time::Duration::from_secs(5);
+    let mut app = start_phone("hold-copy");
+    app.long_press("起初，神創造天地。")?;
+    app.wait_for("已複製 創世記 1:1")?;
+    assert!(
+        app.screen()
+            .clipboard()
+            .is_some_and(|c| c.starts_with("創世記 1:1（和合本 1919 神版）\n起初"))
+    );
+    app.wait_for_gone("id:copied-verse", gone)?;
+    // Holding is no tap: the selection of a share stays as it was.
+    app.press("id:toggle-share")?;
+    app.press("id:share-clear")?;
+    app.long_press("起初，神創造天地。")?;
+    app.wait_for("已複製 創世記 1:1")?;
+    app.wait_for("尚未選取經節")?;
+    drop(app);
+
+    let mut app = start("hold-desktop");
+    app.long_press("起初，神創造天地。")?;
+    assert_eq!(app.screen().clipboard(), None);
+    Ok(())
+}
+
+#[test]
+fn back_closes_each_panel_on_a_phone() -> Result<(), String> {
+    let gone = std::time::Duration::from_secs(2);
+    let mut app = start_phone("back");
+    for (open, shown) in [
+        ("id:toggle-jump", "id:jump-input"),
+        ("id:open-search", "id:search-panel"),
+        ("id:toggle-share", "id:share-panel"),
+        ("id:open-settings", "id:settings-panel"),
+        ("label:希伯來文形態 >> nth=0", "id:hebrew-view"),
+        ("id:focus-mode", "id:exit-focus"),
+    ] {
+        app.press(open)?;
+        app.wait_for(shown)?;
+        app.back()?;
+        app.wait_for_gone(shown, gone)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn chapters_turn_by_touch_while_focused() -> Result<(), String> {
+    let mut app = start_phone("focus-arrows");
+    app.press("id:focus-mode")?;
+    app.press("id:next-ch")?;
+    app.wait_for("創世記 2")?;
+    app.press("id:prev-ch")?;
+    app.wait_for("創世記 1")?;
+    Ok(())
+}
+
+#[test]
+fn the_arrows_stand_together_apart_from_the_pickers() -> Result<(), String> {
+    for (mut app, target) in [
+        (start_phone("toolbar-phone"), 44.0),
+        (start("toolbar-desktop"), 0.0),
+    ] {
+        let screen = app.screen();
+        let x = |id: &str| screen.layout(id).unwrap().unwrap().bounds.origin.x.0;
+        assert!(x("id:book-picker-btn") < x("id:chapter-picker-btn"));
+        assert!(x("id:chapter-picker-btn") < x("id:prev-ch"));
+        assert!(x("id:prev-ch") < x("id:next-ch"));
+        app.press("id:chapter-picker-btn")?;
+        let screen = app.screen();
+        let y = |id: &str| screen.layout(id).unwrap().unwrap().bounds.origin.y.0;
+        // Rows of chapters are a finger apart on a phone.
+        assert!(y("id:chapter-50") - y("id:chapter-1") >= target);
+        assert!(y("id:chapter-7") - y("id:chapter-1") >= target);
+    }
+    Ok(())
+}
+
+#[test]
 fn search_pages_clear_and_immediate_submit() -> Result<(), String> {
     let mut app = start("search-pages");
     app.press("id:open-search")?;
@@ -455,6 +542,119 @@ fn settings_change_font_size_and_theme_and_persist() -> Result<(), String> {
     let saved = std::fs::read_to_string(&app.settings).map_err(|e| e.to_string())?;
     assert!(saved.contains("\"font_size\": 22"), "{saved}");
     assert!(saved.contains("\"light\""), "{saved}");
+    app.press("id:theme-墨夜")?;
+    let saved = std::fs::read_to_string(&app.settings).map_err(|e| e.to_string())?;
+    assert!(saved.contains("\"midnight\""), "{saved}");
+    Ok(())
+}
+
+#[test]
+fn daily_reading_keeps_its_record_while_off_and_after_a_restart() -> Result<(), String> {
+    let gone = std::time::Duration::from_secs(2);
+    // A phone's width: the panel and its buttons fit there too.
+    let mut app = start_at_width("daily", None, 390.0);
+    assert!(!app.screen().shows("id:open-daily"), "off until turned on");
+    app.press("id:open-settings")?;
+    app.press("id:daily-toggle")?;
+    app.press("id:settings-close")?;
+    app.press("id:open-daily")?;
+    app.wait_for("今日已讀 0 章")?;
+    app.press("id:daily-mark")?;
+    app.wait_for("今日已讀 1 章")?;
+    app.press("id:daily-next")?;
+    app.wait_for("2/50")?;
+    app.press("id:open-settings")?;
+    app.press("id:daily-toggle")?;
+    app.press("id:settings-close")?;
+    app.wait_for_gone("id:open-daily", gone)?;
+    // Off: reading on is not tracked.
+    app.press("id:next-ch")?;
+    app.wait_for("3/50")?;
+    let saved = std::fs::read_to_string(&app.settings).unwrap();
+    drop(app);
+
+    let mut app = start_with("daily-off", Some(&saved));
+    app.wait_for("1/50")?;
+    app.press("id:open-settings")?;
+    app.press("id:daily-toggle")?;
+    app.press("id:settings-close")?;
+    app.press("id:next-ch")?;
+    app.wait_for("2/50")?;
+    let saved = std::fs::read_to_string(&app.settings).unwrap();
+    drop(app);
+
+    let mut app = start_with("daily-on", Some(&saved));
+    app.wait_for("2/50")?;
+    app.press("id:prev-ch")?;
+    app.press("id:open-daily")?;
+    app.wait_for("今日已讀 1 章")?;
+    app.press("id:daily-mark")?;
+    app.wait_for("今日已讀 0 章")?;
+    Ok(())
+}
+
+#[test]
+fn a_stamp_and_its_series_are_collected_with_the_last_chapter() -> Result<(), String> {
+    // Revelation but for its last two chapters, read on an earlier day.
+    let read: std::collections::BTreeMap<String, &str> =
+        (1..=20).map(|n| (n.to_string(), "2026-01-01")).collect();
+    let settings = serde_json::json!({
+        "daily_reading": true,
+        "reading_position": [65, 22],
+        "completed": { "65": read },
+    });
+    let mut app = start_with("daily-stamp", Some(&settings.to_string()));
+    app.wait_for("22/22")?;
+    app.press("id:open-daily")?;
+    app.wait_for("今日已讀 0 章")?;
+    app.press("id:daily-mark")?;
+    app.wait_for("藏書票 0 / 66　系列 0 / 10　已讀 21 章")?;
+    // The last chapter is read but 21 was skipped: that is next.
+    app.wait_for("接續閱讀 · 啟示錄 21 →")?;
+    app.press("id:daily-next")?;
+    app.wait_for("21/22")?;
+    app.press("id:open-daily")?;
+    app.press("id:daily-mark")?;
+    app.wait_for("✦ 已收藏〈生命之樹〉")?;
+    app.wait_for("藏書票 1 / 66　系列 1 / 10　已讀 22 章")?;
+    app.wait_for("今日已讀 2 章")?;
+    app.wait_for("接續閱讀 · 創世記 1 →")?;
+    // Taking a mark away takes the stamp back.
+    app.press("id:daily-mark")?;
+    app.wait_for("藏書票 0 / 66　系列 0 / 10　已讀 21 章")?;
+    // A stamp opens its book.
+    app.press("id:daily-book-1")?;
+    app.wait_for("1/40")?;
+    Ok(())
+}
+
+#[test]
+fn clearing_the_reading_record_asks_first_and_is_saved() -> Result<(), String> {
+    let gone = std::time::Duration::from_secs(2);
+    let json = r#"{"daily_reading":true,"font_size":22,"reading_position":[56,1],"completed":{"56":{"1":"2026-01-01"}}}"#;
+    let mut app = start_with("daily-clear", Some(json));
+    app.press("id:open-settings")?;
+    app.press("id:daily-clear")?;
+    app.wait_for("text:/^要清除 1 章已讀紀錄/")?;
+    app.press("id:daily-clear-cancel")?;
+    app.press("id:settings-close")?;
+    app.press("id:open-daily")?;
+    app.wait_for("✦ 已收藏〈接納之門〉")?;
+    app.press("id:daily-close")?;
+    app.press("id:open-settings")?;
+    app.press("id:daily-clear")?;
+    app.press("id:daily-clear-confirm")?;
+    app.wait_for_gone("id:daily-clear", gone)?;
+    let saved = std::fs::read_to_string(&app.settings).unwrap();
+    drop(app);
+    // Only the record goes: the switch, the place and the rest stay.
+    let mut app = start_with("daily-cleared", Some(&saved));
+    app.wait_for("腓利門書")?;
+    app.press("id:open-daily")?;
+    app.wait_for("藏書票 0 / 66　系列 0 / 10　已讀 0 章")?;
+    app.press("id:daily-close")?;
+    app.press("id:open-settings")?;
+    app.wait_for("22 px")?;
     Ok(())
 }
 

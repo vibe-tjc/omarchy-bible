@@ -1,13 +1,30 @@
 //! The reader's controls: `nsh_base` wrapped once with the app's look.
 //! Screens use these and never restyle a base control themselves.
 //!
-//! Sizes follow the GPUI app: chips `px_2 py_1 text_sm`, nav buttons
-//! `px_3 py_1`, 6 pt corners, hover and pressed states native.
+//! Sizes follow the GPUI app on a desktop: chips `px_2 py_1 text_sm`, nav
+//! buttons `px_3 py_1`, 6 pt corners, hover and pressed states native. Under
+//! a finger ([`touch`]) text is a step larger and targets are 44 pt.
 
 use nsh_base::{button, input};
+use nsh_core::element::Text;
+use nsh_core::platform::Idiom;
 use nsh_core::prelude::*;
 
 use super::theme::{reader, scrim, theme};
+
+/// The smallest side of something a finger presses.
+pub const TOUCH_TARGET: f32 = 44.0;
+
+/// The screen is pressed with fingers (a phone or a tablet), not a pointer.
+pub fn touch() -> bool {
+    matches!(idiom(), Idiom::Phone | Idiom::Pad)
+}
+
+/// The text of something pressed: small on a desktop, body size under a
+/// finger.
+pub fn control_text(value: impl IntoReactive<SharedString>) -> Text {
+    text(value).style_with(|s| if touch() { s.text_base() } else { s.text_sm() })
+}
 
 /// A chip: a quiet text button that shows `active` in the accent.
 ///
@@ -26,6 +43,15 @@ pub fn chip(
         .on_press(move |_: &()| on_press())
         .px_2()
         .py_1()
+        .style_with(|s| {
+            if touch() {
+                s.min_w(px(TOUCH_TARGET)).min_h(px(TOUCH_TARGET))
+            } else {
+                s
+            }
+        })
+        .items_center()
+        .justify_center()
         .rounded(move || theme().radius)
         .cursor_pointer()
         .hover(|s| s.bg(move || theme().accent))
@@ -33,9 +59,8 @@ pub fn chip(
         .selected_style(|s| s.bg(move || theme().accent))
         .focus(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(
-            text(label)
+            control_text(label)
                 .test_id(id.as_ref())
-                .text_sm()
                 .number_of_lines(1)
                 .text_color(move || {
                     if fg() {
@@ -59,6 +84,15 @@ pub fn nav_button(
         .on_press(move |_: &()| on_press())
         .px_3()
         .py_1()
+        .style_with(|s| {
+            if touch() {
+                s.min_w(px(TOUCH_TARGET)).min_h(px(TOUCH_TARGET))
+            } else {
+                s
+            }
+        })
+        .items_center()
+        .justify_center()
         .rounded(move || theme().radius)
         .bg(move || theme().accent)
         .cursor_pointer()
@@ -69,7 +103,7 @@ pub fn nav_button(
             text(glyph)
                 .test_id(id)
                 .tooltip(tip(label))
-                .text_sm()
+                .style_with(|s| if touch() { s.text_2xl() } else { s.text_sm() })
                 .text_color(move || theme().primary),
         )
 }
@@ -89,7 +123,15 @@ pub fn action_button(
         .on_press(move |_: &()| on_press())
         .px_4()
         .py_2()
+        .style_with(|s| {
+            if touch() {
+                s.min_h(px(TOUCH_TARGET))
+            } else {
+                s
+            }
+        })
         .items_center()
+        .justify_center()
         .rounded(move || theme().radius)
         .bg(move || theme().primary)
         .opacity(move || if dim() { 1.0_f32 } else { 0.5 })
@@ -97,9 +139,8 @@ pub fn action_button(
         .active(|s| s.opacity(0.75))
         .focus(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
         .child(
-            text(label)
+            control_text(label)
                 .test_id(id)
-                .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(move || theme().primary_foreground),
         )
@@ -139,9 +180,14 @@ pub fn field(
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().primary))
         .test_id(id)
-        .h(px(32.0))
         .px_3()
-        .text_sm()
+        .style_with(|s| {
+            if touch() {
+                s.h(px(TOUCH_TARGET)).text_base()
+            } else {
+                s.h(px(32.0)).text_sm()
+            }
+        })
         .text_color(move || theme().foreground)
         .bg(move || theme().background)
         .rounded(move || theme().radius)
@@ -151,14 +197,14 @@ pub fn field(
 }
 
 /// A section label (主題, 字體大小, …): small and muted.
-pub fn label(value: impl IntoReactive<SharedString>) -> nsh_core::element::Text {
+pub fn label(value: impl IntoReactive<SharedString>) -> Text {
     text(value)
-        .text_xs()
+        .style_with(|s| if touch() { s.text_sm() } else { s.text_xs() })
         .text_color(move || theme().muted_foreground)
 }
 
 /// A panel title: large and emphasised.
-pub fn title(value: impl IntoReactive<SharedString>) -> nsh_core::element::Text {
+pub fn title(value: impl IntoReactive<SharedString>) -> Text {
     text(value)
         .text_lg()
         .font_weight(FontWeight::SEMIBOLD)

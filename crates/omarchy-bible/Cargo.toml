@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 bible-core.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 nsh-core.workspace = true
 nsh-base.workspace = true
 serde.workspace = true

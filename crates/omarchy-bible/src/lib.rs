@@ -14,7 +14,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bible_core::Bible;
-use nsh_core::{element::desktop::window as app_window, prelude::*};
+#[cfg(not(target_os = "android"))]
+use nsh_core::element::desktop::window as app_window;
+use nsh_core::prelude::*;
 
 use crate::settings::omarchy_stamp;
 use crate::store::{Overlay, SettingsFile, Store};
@@ -59,15 +61,26 @@ pub fn App(props: AppProps) -> impl IntoElement {
     shortcuts(store);
     debug_start_screen(store);
 
-    // Desktop roots show their content in a window they declare; it takes
-    // the title, size and app id that `main.rs` launches with.
-    app_window().id("main").content(move || {
+    let content = move || {
         view()
             .flex_1()
             .bg(move || ui::theme::theme().background)
             .text_color(move || ui::theme::theme().foreground)
             .child(pages::reader::reader_screen())
             .child(pages::overlays::overlays())
+    };
+    // Desktop roots show their content in a window they declare; it takes
+    // the title, size and app id that `main.rs` launches with.
+    #[cfg(not(target_os = "android"))]
+    return app_window().id("main").content(content);
+    #[cfg(target_os = "android")]
+    content().p_safe_area().style_with(|s| {
+        // The keyboard covers the bottom inset.
+        if keyboard_height().0 > 0.0 {
+            s.pb_keyboard()
+        } else {
+            s
+        }
     })
 }
 
@@ -98,7 +111,8 @@ fn follow_theme(store: Store) {
     });
 }
 
-/// The keyboard: `[` `]` chapters, `/` search, `Escape` back out. Ctrl+Q
+/// The keyboard: `[` `]` chapters, `/` search, `Escape` (or Android's Back)
+/// out of what is open. Ctrl+Q
 /// and Cmd+Q quit through the platform, which keeps them.
 fn shortcuts(store: Store) {
     let reading = move || store.overlay.get_untracked() == Overlay::None;
@@ -123,13 +137,17 @@ fn shortcuts(store: Store) {
             when: nsh_core::keymap::When::Always,
             ..KeyOptions::default()
         },
-        move |_| store.escape(),
+        move |_| {
+            store.escape();
+        },
     );
+    // Android's Back: the same, and out of the app when nothing is open.
+    on_back_press(move || store.escape());
 }
 
 /// Debug builds only: `OMARCHY_BIBLE_SCREEN` opens a screen at start
-/// (`books`, `chapters`, `search`, `settings`, `share`, `hebrew`, `focus`, `jump`, or a
-/// reference such as `約3:16`), for screenshots of each screen.
+/// (`books`, `chapters`, `search`, `settings`, `share`, `hebrew`, `focus`, `jump`, `daily`, or
+/// a reference such as `約3:16`), for screenshots of each screen.
 #[cfg(debug_assertions)]
 fn debug_start_screen(store: Store) {
     let Ok(screen) = std::env::var("OMARCHY_BIBLE_SCREEN") else {
@@ -142,6 +160,7 @@ fn debug_start_screen(store: Store) {
         "settings" => store.open_overlay(Overlay::Settings),
         "focus" => store.focused.set(true),
         "jump" => store.open_overlay(Overlay::Jump),
+        "daily" => store.open_overlay(Overlay::Daily),
         "share" => {
             store.open_share();
             for n in [3, 4, 6] {

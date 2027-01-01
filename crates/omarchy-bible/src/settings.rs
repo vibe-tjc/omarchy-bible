@@ -3,6 +3,7 @@
 
 use bible_core::ViewMode;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 #[cfg(any(test, target_os = "linux"))]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,14 +29,33 @@ pub enum ThemePreference {
     Dark,
     Light,
     System,
+    Parchment,
+    Celadon,
+    Olive,
+    Midnight,
 }
 
 impl ThemePreference {
+    /// In the order the settings list them.
+    pub const ALL: [Self; 7] = [
+        Self::Dark,
+        Self::Light,
+        Self::System,
+        Self::Parchment,
+        Self::Celadon,
+        Self::Olive,
+        Self::Midnight,
+    ];
+
     pub fn label_zh(self) -> &'static str {
         match self {
             ThemePreference::Dark => "深色",
             ThemePreference::Light => "淺色",
             ThemePreference::System => "跟隨系統",
+            ThemePreference::Parchment => "羊皮紙",
+            ThemePreference::Celadon => "青瓷",
+            ThemePreference::Olive => "橄欖山",
+            ThemePreference::Midnight => "墨夜",
         }
     }
 }
@@ -53,6 +73,16 @@ pub struct AppSettings {
     /// When true, sidebar shows Traditional Chinese abbreviations (創／太／羅).
     #[serde(default)]
     pub sidebar_abbrev: bool,
+    /// 每日讀經. Turning it off stops tracking and keeps what was recorded.
+    #[serde(default)]
+    pub daily_reading: bool,
+    /// The chapters read: book index → chapter → the local date it was
+    /// marked (`2027-01-01`).
+    #[serde(default)]
+    pub completed: BTreeMap<usize, BTreeMap<u32, String>>,
+    /// The book index and chapter last open while 每日讀經 is on.
+    #[serde(default)]
+    pub reading_position: Option<(usize, u32)>,
 }
 
 fn default_font_size() -> u32 {
@@ -67,11 +97,24 @@ impl Default for AppSettings {
             view_mode: ViewMode::default(),
             copy_format: default_copy_format(),
             sidebar_abbrev: false,
+            daily_reading: false,
+            completed: BTreeMap::new(),
+            reading_position: None,
         }
     }
 }
 
 impl AppSettings {
+    pub fn is_read(&self, book_index: usize, chapter: u32) -> bool {
+        self.completed
+            .get(&book_index)
+            .is_some_and(|c| c.contains_key(&chapter))
+    }
+
+    pub fn read_count(&self) -> usize {
+        self.completed.values().map(BTreeMap::len).sum()
+    }
+
     pub fn clamp(mut self) -> Self {
         self.font_size = self.font_size.clamp(FONT_MIN, FONT_MAX);
         self.view_mode = self.view_mode.sanitized();
@@ -151,7 +194,11 @@ pub fn settings_location_note_zh() -> &'static str {
     {
         "設定儲存於 ~/Library/Application Support/omarchy-bible/settings.json"
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "android")]
+    {
+        "設定與讀經進度儲存在這支手機的 app 資料中"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "android")))]
     {
         "設定儲存於 ~/.config/omarchy-bible/settings.json"
     }
@@ -198,6 +245,62 @@ impl Palette {
             border: 0xccd0da,
         }
     }
+
+    /// Brown ink on warm paper.
+    pub fn parchment() -> Self {
+        Self {
+            bg: 0xf5ecd9,
+            bg_sidebar: 0xede2ca,
+            bg_hover: 0xe2d4b7,
+            fg: 0x4a3f31,
+            fg_muted: 0x63543f,
+            accent: 0x85461b,
+            fg_primary: 0x33291d,
+            border: 0xd8c8a8,
+        }
+    }
+
+    /// Pale green, for long reading by day.
+    pub fn celadon() -> Self {
+        Self {
+            bg: 0xeef3ee,
+            bg_sidebar: 0xe2eae3,
+            bg_hover: 0xd3dfd6,
+            fg: 0x33463f,
+            fg_muted: 0x4d6158,
+            accent: 0x1c6450,
+            fg_primary: 0x1f302a,
+            border: 0xc3d2c8,
+        }
+    }
+
+    /// Deep olive with gold.
+    pub fn olive() -> Self {
+        Self {
+            bg: 0x1b211a,
+            bg_sidebar: 0x151a14,
+            bg_hover: 0x2a3327,
+            fg: 0xc3cbb5,
+            fg_muted: 0x9ba68c,
+            accent: 0xd6b25e,
+            fg_primary: 0xe6ead8,
+            border: 0x333d30,
+        }
+    }
+
+    /// True black with warm text, for OLED screens at night.
+    pub fn midnight() -> Self {
+        Self {
+            bg: 0x000000,
+            bg_sidebar: 0x0c0c0d,
+            bg_hover: 0x1d1c1b,
+            fg: 0xc4beb4,
+            fg_muted: 0x99938a,
+            accent: 0xe0a458,
+            fg_primary: 0xebe4d8,
+            border: 0x2a2826,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,18 +333,24 @@ pub struct ResolvedTheme {
 /// Resolves the preference. `system_dark` is the platform's appearance,
 /// used for `System` when no Omarchy theme is installed.
 pub fn resolve_theme(pref: ThemePreference, system_dark: bool) -> ResolvedTheme {
+    let light = |palette| ResolvedTheme {
+        dark: false,
+        palette,
+        source: ThemeSource::BuiltinLight,
+    };
+    let dark = |palette| ResolvedTheme {
+        dark: true,
+        palette,
+        source: ThemeSource::BuiltinDark,
+    };
     match pref {
-        ThemePreference::Dark => ResolvedTheme {
-            dark: true,
-            palette: Palette::tokyo_night(),
-            source: ThemeSource::BuiltinDark,
-        },
-        ThemePreference::Light => ResolvedTheme {
-            dark: false,
-            palette: Palette::light(),
-            source: ThemeSource::BuiltinLight,
-        },
+        ThemePreference::Dark => dark(Palette::tokyo_night()),
+        ThemePreference::Light => light(Palette::light()),
         ThemePreference::System => resolve_system(system_dark),
+        ThemePreference::Parchment => light(Palette::parchment()),
+        ThemePreference::Celadon => light(Palette::celadon()),
+        ThemePreference::Olive => dark(Palette::olive()),
+        ThemePreference::Midnight => dark(Palette::midnight()),
     }
 }
 

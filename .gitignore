@@ -12,3 +12,5 @@ data/he/*.json
 
 # Local packaging output
 dist/
+/crates/omarchy-bible/.nsh/
+/crates/omarchy-bible/target/

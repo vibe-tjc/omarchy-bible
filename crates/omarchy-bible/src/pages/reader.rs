@@ -1,12 +1,15 @@
 //! One scrolling list keeps translations aligned even when lines wrap differently.
 use super::{hebrew, overlays, share};
 use crate::store::{Overlay, Store, store};
-use crate::ui::controls::{chip, field, label, nav_button, tip};
+use crate::ui::controls::{TOUCH_TARGET, chip, control_text, field, label, nav_button, tip, touch};
 use crate::ui::theme::{reader, theme};
 use bible_core::{TranslationId, ViewMode};
 use nsh_core::element::AdaptiveColor;
 use nsh_core::element::desktop::{MenuItem, popup_menu};
+use nsh_core::platform::Os;
 use nsh_core::prelude::*;
+use nsh_core::{Haptic, HapticImpact};
+use std::time::Duration;
 
 pub fn reader_screen() -> impl IntoElement {
     let store = store();
@@ -35,9 +38,11 @@ pub fn reader_screen() -> impl IntoElement {
                     .items_center()
                     .px_6()
                     .py_2()
-                    .child(label(move || {
-                        SharedString::from(store.chapter.with(|c| c.0.title_zh()))
-                    }))
+                    .child(
+                        label(move || SharedString::from(store.chapter.with(|c| c.0.title_zh())))
+                            .flex_1(),
+                    )
+                    .child(chapter_arrows(store))
                     .child(chip(
                         "exit-focus",
                         "退出專注",
@@ -45,7 +50,7 @@ pub fn reader_screen() -> impl IntoElement {
                         move || store.focused.set(false),
                     ))
             })
-            .otherwise(move || toolbar(store)),
+            .otherwise(move || toolbar(store, narrow)),
         )
         .child(when(
             move || store.overlay.get() == Overlay::Jump,
@@ -87,7 +92,11 @@ pub fn reader_screen() -> impl IntoElement {
                         view()
                             .style_with(move |s| {
                                 if narrow.get() {
-                                    s.w_full().h(percentage(0.55)).border_t_1()
+                                    // Typing leaves room for the results only.
+                                    let typing = search() && keyboard_height().0 > 0.0;
+                                    s.w_full()
+                                        .h(percentage(if typing { 1.0 } else { 0.55 }))
+                                        .border_t_1()
                                 } else {
                                     s.w(px(336.0)).border_l_1()
                                 }
@@ -100,9 +109,68 @@ pub fn reader_screen() -> impl IntoElement {
                     },
                 )),
         )
+        .child(copied_notice(store))
 }
 
-fn toolbar(store: Store) -> View {
+/// Says which verse was copied, for a moment.
+fn copied_notice(store: Store) -> impl IntoElement {
+    effect(move || {
+        if store.copied_verse.with(Option::is_some) {
+            set_timeout(Duration::from_secs(2), move || store.copied_verse.set(None));
+        }
+    });
+    when(
+        move || store.copied_verse.with(Option::is_some),
+        move || {
+            view()
+                .absolute()
+                .top(px(12.0))
+                .left(px(0.0))
+                .right(px(0.0))
+                .items_center()
+                .pointer_events(PointerEvents::None)
+                .child(
+                    view()
+                        .px_4()
+                        .py_2()
+                        .rounded_full()
+                        .bg(move || theme().primary)
+                        .child(
+                            control_text(move || {
+                                let verse = store.copied_verse.get().unwrap_or_default();
+                                SharedString::from(format!("已複製 {verse}"))
+                            })
+                            .test_id("copied-verse")
+                            .text_color(move || theme().primary_foreground),
+                        ),
+                )
+        },
+    )
+}
+
+/// The previous and next chapter, side by side.
+fn chapter_arrows(store: Store) -> View {
+    view()
+        .flex_row()
+        .gap_1()
+        .child(nav_button("prev-ch", "‹", "上一章 [", move || {
+            store.prev_chapter()
+        }))
+        .child(nav_button("next-ch", "›", "下一章 ]", move || {
+            store.next_chapter()
+        }))
+}
+
+/// A chip in an outline of its own: it opens a picker.
+fn picker_chip(chip: impl IntoElement) -> View {
+    view()
+        .border_1()
+        .border_color(move || theme().muted_foreground)
+        .rounded(move || theme().radius)
+        .child(chip)
+}
+
+fn toolbar(store: Store, narrow: Signal<bool>) -> View {
     let overlay = move |id, name, kind| {
         chip(
             id,
@@ -125,17 +193,15 @@ fn toolbar(store: Store) -> View {
             view()
                 .flex_row()
                 .items_center()
-                .gap_1()
-                .child(nav_button("prev-ch", "‹", "上一章 [", move || {
-                    store.prev_chapter()
-                }))
-                .child(chip(
+                .gap_2()
+                .style_with(move |s| if narrow.get() { s.w_full() } else { s })
+                .child(picker_chip(chip(
                     "book-picker-btn",
                     move || SharedString::from(store.entry().meta.name_zh),
                     || false,
                     move || store.open_overlay(Overlay::BookPicker),
-                ))
-                .child(chip(
+                )))
+                .child(picker_chip(chip(
                     "chapter-picker-btn",
                     move || {
                         SharedString::from(format!(
@@ -146,33 +212,38 @@ fn toolbar(store: Store) -> View {
                     },
                     || false,
                     move || store.open_overlay(Overlay::ChapterPicker),
-                ))
-                .child(nav_button("next-ch", "›", "下一章 ]", move || {
-                    store.next_chapter()
-                }))
-                .child(overlay("toggle-jump", "跳轉", Overlay::Jump)),
+                )))
+                .child(view().style_with(move |s| if narrow.get() { s.flex_1() } else { s }))
+                .child(chapter_arrows(store)),
         )
-        .child(chip(
-            "versions",
-            move || {
-                let name = store.settings.with(|s| match &s.view_mode {
-                    ViewMode::Single(id) => id.short_label(),
-                    ViewMode::Compare(_) => "對照",
-                });
-                SharedString::from(format!("{name} ▾"))
-            },
-            move || matches!(store.overlay.get(), Overlay::Versions { .. }),
-            move || {
-                store.open_overlay(Overlay::Versions {
-                    over_search: store.overlay.get_untracked() == Overlay::Search,
-                })
-            },
-        ))
         .child(
             view()
                 .flex_row()
+                .flex_wrap()
+                .max_w(percentage(1.0))
                 .items_center()
                 .gap_1()
+                .child(chip(
+                    "versions",
+                    move || {
+                        let name = store.settings.with(|s| match &s.view_mode {
+                            ViewMode::Single(id) => id.short_label(),
+                            ViewMode::Compare(_) => "對照",
+                        });
+                        SharedString::from(format!("{name} ▾"))
+                    },
+                    move || matches!(store.overlay.get(), Overlay::Versions { .. }),
+                    move || {
+                        store.open_overlay(Overlay::Versions {
+                            over_search: store.overlay.get_untracked() == Overlay::Search,
+                        })
+                    },
+                ))
+                .child(overlay("toggle-jump", "跳轉", Overlay::Jump))
+                .child(when(
+                    move || store.settings.with(|s| s.daily_reading),
+                    move || overlay("open-daily", "每日讀經", Overlay::Daily),
+                ))
                 .child(overlay("open-search", "搜尋", Overlay::Search))
                 .child(chip(
                     "toggle-share",
@@ -321,6 +392,20 @@ fn verse_list(store: Store, parallel: Memo<bool>) -> impl IntoElement {
     .element_ref(&rows)
 }
 
+/// A system without popup menus, where holding a verse copies it.
+fn mobile() -> bool {
+    matches!(os(), Os::Ios | Os::Android)
+}
+
+/// Makes a verse number a full target for a finger.
+fn number_slop() -> EdgeInsets {
+    EdgeInsets::all(px(if touch() {
+        (TOUCH_TARGET - 28.0) / 2.0
+    } else {
+        0.0
+    }))
+}
+
 fn verse_cell(store: Store, at: Position, parallel: Memo<bool>) -> impl IntoElement {
     let verse = computed(move || store.chapter.with(|c| c.0.verses.get(at.index()).cloned()));
     let number = move || verse.with(|v| v.as_ref().map_or(0, |v| v.number));
@@ -350,17 +435,14 @@ fn verse_cell(store: Store, at: Position, parallel: Memo<bool>) -> impl IntoElem
         .items_start()
         .gap_3()
         .on_context_menu(move |_: &ContextMenuEvent| {
-            let value = untracked(|| {
-                store
-                    .settings
-                    .with(|s| store.verse_copy_text(number(), &s.copy_format))
-            });
-            if !value.trim().is_empty() {
-                drop(popup_menu(vec![MenuItem::new("複製經文").on_select(
-                    move || {
-                        let _ = set_clipboard_text(value.clone());
-                    },
-                )]));
+            let number = untracked(number);
+            // No popup menus there: a mouse's right button copies at once.
+            if mobile() {
+                store.copy_verse(number);
+            } else {
+                drop(popup_menu(vec![
+                    MenuItem::new("複製經文").on_select(move || store.copy_verse(number)),
+                ]));
             }
         })
         .rounded(move || theme().radius)
@@ -381,6 +463,7 @@ fn verse_cell(store: Store, at: Position, parallel: Memo<bool>) -> impl IntoElem
                         .rounded_full()
                         .w(px(28.0))
                         .h(px(28.0))
+                        .hit_slop(number_slop)
                         .items_center()
                         .justify_center()
                         .hover(|s| s.bg(move || theme().accent))
@@ -390,6 +473,7 @@ fn verse_cell(store: Store, at: Position, parallel: Memo<bool>) -> impl IntoElem
                     view()
                         .w(px(28.0))
                         .h(px(28.0))
+                        .hit_slop(number_slop)
                         .items_center()
                         .justify_center()
                         .rounded_full()
@@ -418,6 +502,13 @@ fn verse_cell(store: Store, at: Position, parallel: Memo<bool>) -> impl IntoElem
                 .flex_1()
                 .min_w(px(0.0))
                 .on_press(move || store.tap_verse(untracked(number)))
+                .on_long_press(move |_: &PressEvent| {
+                    // A held mouse button is no request to copy.
+                    if mobile() {
+                        haptic(Haptic::Impact(HapticImpact::Medium));
+                        store.copy_verse(untracked(number));
+                    }
+                })
                 .style_with(move |s| {
                     if parallel.get() {
                         s.flex_row().gap_8()
