@@ -115,7 +115,8 @@ fn follow_theme(store: Store) {
 /// out of what is open. Ctrl+Q
 /// and Cmd+Q quit through the platform, which keeps them.
 fn shortcuts(store: Store) {
-    let reading = move || store.overlay.get_untracked() == Overlay::None;
+    let reading =
+        move || !store.menu.get_untracked() && store.overlay.get_untracked() == Overlay::None;
     on_key("[", move |_| {
         if reading() {
             store.prev_chapter();

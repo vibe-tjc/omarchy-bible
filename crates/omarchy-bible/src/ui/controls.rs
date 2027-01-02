@@ -6,7 +6,8 @@
 //! a finger ([`touch`]) text is a step larger and targets are 44 pt.
 
 use nsh_base::{button, input};
-use nsh_core::element::Text;
+use nsh_core::canvas::LineCap;
+use nsh_core::element::{Painter, Text};
 use nsh_core::platform::Idiom;
 use nsh_core::prelude::*;
 
@@ -72,40 +73,135 @@ pub fn chip(
         )
 }
 
-/// A filled arrow button (‹ ›), with a spoken label.
+/// A row of a menu: the full width, with a check while `active`.
+pub fn menu_row(
+    id: &str,
+    label: impl IntoReactive<SharedString>,
+    active: impl Fn() -> bool + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let active = std::rc::Rc::new(active);
+    let (fg, check) = (active.clone(), active.clone());
+    let color = move || {
+        if fg() {
+            theme().primary
+        } else {
+            theme().foreground
+        }
+    };
+    button()
+        .selected(move || active())
+        .on_press(move |_: &()| on_press())
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .px_3()
+        .min_h(move || px(if touch() { TOUCH_TARGET } else { 32.0 }))
+        .rounded(move || theme().radius)
+        .cursor_pointer()
+        .hover(|s| s.bg(move || theme().accent))
+        .active(|s| s.opacity(0.75))
+        .selected_style(|s| s.bg(move || theme().accent))
+        .focus(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
+        .child(control_text(label).test_id(id).text_color(color))
+        .child(
+            control_text(move || if check() { "✓" } else { "" })
+                .text_color(move || theme().primary),
+        )
+}
+
+/// A filled button of one glyph (‹ › ⋯), with a spoken label.
 pub fn nav_button(
     id: &str,
     glyph: &'static str,
     label: &'static str,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    filled_button(
+        label,
+        || false,
+        on_press,
+        text(glyph)
+            .test_id(id)
+            .tooltip(tip(label))
+            .style_with(|s| if touch() { s.text_2xl() } else { s.text_sm() })
+            .text_color(move || theme().primary),
+    )
+}
+
+/// The magnifying glass that opens search, its colors swapped while `active`.
+pub fn search_button(
+    id: &str,
+    active: impl Fn() -> bool + Clone + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let side = || if touch() { 24.0 } else { 16.0 };
+    let shown = active.clone();
+    let icon = canvas(move || {
+        let ink = if shown() {
+            theme().primary_foreground
+        } else {
+            theme().primary
+        };
+        let scale = side() / 24.0;
+        Painter::new()
+            .scale(scale, scale)
+            .stroke_color(color(ink))
+            .line_width(2.0)
+            .line_cap(LineCap::Round)
+            .stroke_svg("M17 10.5a6.5 6.5 0 1 1-13 0a6.5 6.5 0 1 1 13 0M15.3 15.3L20.5 20.5")
+    })
+    .test_id(id)
+    .tooltip(tip("搜尋 /"))
+    .w(move || px(side()))
+    .h(move || px(side()));
+    filled_button("搜尋", active, on_press, icon)
+}
+
+fn filled_button(
+    label: &'static str,
+    active: impl Fn() -> bool + Clone + 'static,
+    on_press: impl Fn() + 'static,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    let (shown, hovered) = (active.clone(), active.clone());
     button()
         .accessibility_label(label)
+        .selected(active)
         .on_press(move |_: &()| on_press())
-        .px_3()
         .py_1()
         .style_with(|s| {
             if touch() {
-                s.min_w(px(TOUCH_TARGET)).min_h(px(TOUCH_TARGET))
+                s.px_2().min_w(px(TOUCH_TARGET)).min_h(px(TOUCH_TARGET))
             } else {
-                s
+                s.px_3().min_h(px(28.0))
             }
         })
         .items_center()
         .justify_center()
         .rounded(move || theme().radius)
-        .bg(move || theme().accent)
+        .bg(move || {
+            if shown() {
+                theme().primary
+            } else {
+                theme().accent
+            }
+        })
         .cursor_pointer()
-        .hover(|s| s.bg(move || theme().border))
+        // The icon is drawn for the color of `active`, hovered or not.
+        .hover(move |s| {
+            s.bg(move || {
+                if hovered() {
+                    theme().primary
+                } else {
+                    theme().border
+                }
+            })
+        })
         .active(|s| s.opacity(0.75))
         .focus(|s| s.outline(px(2.0)).outline_color(move || theme().ring))
-        .child(
-            text(glyph)
-                .test_id(id)
-                .tooltip(tip(label))
-                .style_with(|s| if touch() { s.text_2xl() } else { s.text_sm() })
-                .text_color(move || theme().primary),
-        )
+        .child(content)
 }
 
 /// The filled button of a panel's main action (複製), dimmed while it has
@@ -209,6 +305,30 @@ pub fn title(value: impl IntoReactive<SharedString>) -> Text {
         .text_lg()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(reader)
+}
+
+/// One group of settings: a box of its own under its name, with `trailing`
+/// (a switch) across from it.
+pub fn section(name: &'static str, trailing: Option<AnyElement>) -> View {
+    view()
+        .p_3()
+        .gap_3()
+        .rounded(move || theme().radius)
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().background)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    control_text(name)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(reader),
+                )
+                .children(trailing),
+        )
 }
 
 /// The surface of a picker or panel.

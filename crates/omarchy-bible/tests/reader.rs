@@ -75,6 +75,12 @@ fn start(name: &str) -> App {
     start_with(name, None)
 }
 
+/// Opens a tool behind ⋯, where a narrow window keeps them.
+fn press_more(app: &mut App, tool: &str) -> Result<(), String> {
+    app.press("label:更多選項")?;
+    app.press(tool)
+}
+
 fn change_versions(app: &mut App, toggles: &[&str]) -> Result<(), String> {
     app.press("id:versions")?;
     for id in toggles {
@@ -129,7 +135,7 @@ fn reader_reflows_when_sharing_and_focus_keeps_navigation() -> Result<(), String
 #[test]
 fn narrow_window_keeps_share_controls_below_the_reader() -> Result<(), String> {
     let mut app = start_at_width("narrow", None, 520.0);
-    app.press("id:toggle-share")?;
+    press_more(&mut app, "id:toggle-share")?;
     app.wait_for("id:share-panel")?;
     let screen = app.screen();
     let verses = screen.layout("id:verses")?.unwrap().bounds;
@@ -317,7 +323,7 @@ fn holding_a_verse_copies_it_on_a_phone_only() -> Result<(), String> {
     );
     app.wait_for_gone("id:copied-verse", gone)?;
     // Holding is no tap: the selection of a share stays as it was.
-    app.press("id:toggle-share")?;
+    press_more(&mut app, "id:toggle-share")?;
     app.press("id:share-clear")?;
     app.long_press("起初，神創造天地。")?;
     app.wait_for("已複製 創世記 1:1")?;
@@ -342,7 +348,11 @@ fn back_closes_each_panel_on_a_phone() -> Result<(), String> {
         ("label:希伯來文形態 >> nth=0", "id:hebrew-view"),
         ("id:focus-mode", "id:exit-focus"),
     ] {
-        app.press(open)?;
+        if open.starts_with("id:") && open != "id:open-search" {
+            press_more(&mut app, open)?;
+        } else {
+            app.press(open)?;
+        }
         app.wait_for(shown)?;
         app.back()?;
         app.wait_for_gone(shown, gone)?;
@@ -351,9 +361,59 @@ fn back_closes_each_panel_on_a_phone() -> Result<(), String> {
 }
 
 #[test]
+fn a_phone_keeps_the_tools_behind_one_button() -> Result<(), String> {
+    let gone = std::time::Duration::from_secs(2);
+    // 1 Thessalonians: the longest name, on a small phone.
+    let json = r#"{"daily_reading":true,"reading_position":[51,1]}"#;
+    let mut app = start_on("more", Some(json), 320.0, Os::Android, Idiom::Phone);
+    app.wait_for("帖撒羅尼迦前書")?;
+    let screen = app.screen();
+    let bounds = |s: &str| screen.layout(s).unwrap().unwrap().bounds;
+    let (bar, more) = (bounds("id:toolbar"), bounds("label:更多選項"));
+    assert!(bar.size.height.0 < 64.0, "one row");
+    assert!(more.size.width.0 >= 44.0 && more.origin.x.0 + more.size.width.0 <= 320.0);
+    assert!(!screen.shows("id:open-settings"));
+    let search = bounds("label:搜尋");
+    assert!(search.size.width.0 >= 44.0 && search.size.height.0 >= 44.0);
+    assert!(search.origin.x.0 + search.size.width.0 <= more.origin.x.0);
+    assert!(bounds("id:book-picker-btn").size.width.0 > 20.0);
+    // Back closes the menu alone, whatever is open beneath it.
+    press_more(&mut app, "id:toggle-share")?;
+    app.wait_for("id:share-panel")?;
+    app.press("label:更多選項")?;
+    app.wait_for("id:open-daily")?;
+    app.wait_for("✓")?;
+    app.back()?;
+    app.wait_for_gone("id:more-menu", gone)?;
+    app.wait_for("id:share-panel")?;
+    press_more(&mut app, "id:open-settings")?;
+    app.wait_for("id:settings-panel")?;
+    app.press("id:daily-toggle")?;
+    app.back()?;
+    app.wait_for_gone("id:settings-panel", gone)?;
+    app.press("label:更多選項")?;
+    app.wait_for("譯本：對照")?;
+    assert!(!app.screen().shows("id:open-daily"), "off: not offered");
+    Ok(())
+}
+
+#[test]
+fn escape_closes_only_the_menu_in_a_narrow_window() -> Result<(), String> {
+    let mut app = start_at_width("more-escape", None, 520.0);
+    app.press("label:搜尋")?;
+    app.wait_for("id:search-panel")?;
+    app.press("label:更多選項")?;
+    app.wait_for("id:more-menu")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("id:more-menu", std::time::Duration::from_secs(2))?;
+    app.wait_for("id:search-panel")?;
+    Ok(())
+}
+
+#[test]
 fn chapters_turn_by_touch_while_focused() -> Result<(), String> {
     let mut app = start_phone("focus-arrows");
-    app.press("id:focus-mode")?;
+    press_more(&mut app, "id:focus-mode")?;
     app.press("id:next-ch")?;
     app.wait_for("創世記 2")?;
     app.press("id:prev-ch")?;
@@ -554,16 +614,16 @@ fn daily_reading_keeps_its_record_while_off_and_after_a_restart() -> Result<(), 
     // A phone's width: the panel and its buttons fit there too.
     let mut app = start_at_width("daily", None, 390.0);
     assert!(!app.screen().shows("id:open-daily"), "off until turned on");
-    app.press("id:open-settings")?;
+    press_more(&mut app, "id:open-settings")?;
     app.press("id:daily-toggle")?;
     app.press("id:settings-close")?;
-    app.press("id:open-daily")?;
+    press_more(&mut app, "id:open-daily")?;
     app.wait_for("今日已讀 0 章")?;
     app.press("id:daily-mark")?;
     app.wait_for("今日已讀 1 章")?;
     app.press("id:daily-next")?;
     app.wait_for("2/50")?;
-    app.press("id:open-settings")?;
+    press_more(&mut app, "id:open-settings")?;
     app.press("id:daily-toggle")?;
     app.press("id:settings-close")?;
     app.wait_for_gone("id:open-daily", gone)?;

@@ -21,7 +21,7 @@ use crate::settings::{
 use crate::store::{Overlay, SEARCH_PAGE_SIZE, Store, store};
 use crate::ui::controls::{
     TOUCH_TARGET, action_button, backdrop, chip, control_text, field, label, panel, panel_header,
-    title, touch,
+    section, title, touch,
 };
 use crate::ui::theme::{reader, theme};
 
@@ -593,28 +593,16 @@ fn search_row(store: Store, hit: ReadSignal<bible_core::SearchHit>) -> impl Into
 
 fn daily_settings(store: Store) -> View {
     let on = move || store.settings.with(|s| s.daily_reading);
-    view()
-        .gap_2()
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(label("每日讀經"))
-                .child(
-                    nsh_base::switch()
-                        .test_id("daily-toggle")
-                        .accessibility_label("每日讀經")
-                        .checked(on)
-                        .on_change(move |on: &bool| store.set_daily_reading(*on))
-                        .hit_slop(EdgeInsets::all(px(8.0)))
-                        .cursor_pointer()
-                        .track_class(
-                            "w-11 h-6 p-0.5 rounded-full bg-muted-foreground checked:bg-primary",
-                        )
-                        .thumb_class("w-5 h-5 rounded-full bg-background checked:translate-x-5"),
-                ),
-        )
+    let switch = nsh_base::switch()
+        .test_id("daily-toggle")
+        .accessibility_label("每日讀經")
+        .checked(on)
+        .on_change(move |on: &bool| store.set_daily_reading(*on))
+        .hit_slop(EdgeInsets::all(px(8.0)))
+        .cursor_pointer()
+        .track_class("w-11 h-6 p-0.5 rounded-full bg-muted-foreground checked:bg-primary")
+        .thumb_class("w-5 h-5 rounded-full bg-background checked:translate-x-5");
+    section("每日讀經", Some(switch.into_element()))
         .child(label(
             "標記已讀、收集 66 卷藏書票，並從上次的章節開始。關閉後保留紀錄。",
         ))
@@ -671,12 +659,32 @@ fn clear_record(store: Store) -> View {
 }
 
 /// What the screen itself does not show: gestures, or the mouse and keys.
-fn operation_hints() -> &'static str {
-    if touch() {
-        "操作：長按經文複製；點舊約節數研讀希伯來文；返回手勢關閉面板。"
+fn operation_hints() -> View {
+    let hints: &[(&str, &str)] = if touch() {
+        &[
+            ("長按經文", "複製單節"),
+            ("點舊約節數", "研讀希伯來文"),
+            ("返回手勢", "關閉面板"),
+        ]
     } else {
-        "操作：右鍵經文複製；點舊約節數研讀希伯來文；[ ] 換章、/ 搜尋、Esc 關閉面板。"
-    }
+        &[
+            ("右鍵經文", "複製單節"),
+            ("點舊約節數", "研讀希伯來文"),
+            ("[ ]", "上一章、下一章"),
+            ("/", "搜尋"),
+            ("Esc", "關閉面板"),
+        ]
+    };
+    section("操作說明", None).child(view().gap_2().children(hints.iter().map(
+        |&(action, result)| {
+            view()
+                .flex_row()
+                .justify_between()
+                .gap_2()
+                .child(label(action).text_color(move || theme().foreground))
+                .child(label(result))
+        },
+    )))
 }
 
 /// How a verse is copied here, in the name of its format.
@@ -694,9 +702,7 @@ fn copy_settings(store: Store) -> View {
         store.set_copy_format(draft.get_untracked());
         draft.set(store.settings.with_untracked(|s| s.copy_format.clone()));
     };
-    view()
-        .gap_2()
-        .child(label(copy_format_name()))
+    section(copy_format_name(), None)
         .child(
             field(
                 "copy-format",
@@ -707,48 +713,50 @@ fn copy_settings(store: Store) -> View {
             )
             .label(copy_format_name()),
         )
-        .child(label("點選變數加到末尾，或直接編輯上方格式"))
         .child(
-            view().flex_row().flex_wrap().gap_1().children(
-                [
-                    ("經文", "{經文}"),
-                    ("經文內容", "{經文內容}"),
-                    ("聖經版本", "{聖經版本}"),
-                    ("換行", r"\n"),
-                ]
-                .into_iter()
-                .map(move |(name, token)| {
-                    chip(
-                        format!("copy-{name}"),
-                        name,
-                        || false,
-                        move || draft.update(|s| s.push_str(token)),
-                    )
-                }),
+            view().gap_1().child(label("點變數加到格式末尾")).child(
+                view().flex_row().flex_wrap().gap_1().children(
+                    [
+                        ("經文", "{經文}"),
+                        ("經文內容", "{經文內容}"),
+                        ("聖經版本", "{聖經版本}"),
+                        ("換行", r"\n"),
+                    ]
+                    .into_iter()
+                    .map(move |(name, token)| {
+                        chip(
+                            format!("copy-{name}"),
+                            name,
+                            || false,
+                            move || draft.update(|s| s.push_str(token)),
+                        )
+                    }),
+                ),
             ),
         )
-        .child(label("預覽"))
         .child(
-            text(move || {
-                let format = draft.get();
-                let number = store
-                    .highlight
-                    .get()
-                    .unwrap_or_else(|| store.chapter.with(|c| c.0.verses[0].number));
-                SharedString::from(store.verse_copy_text(
-                    number,
-                    &if format.trim().is_empty() {
-                        default_copy_format()
-                    } else {
-                        format
-                    },
-                ))
-            })
-            .text_sm()
-            .text_color(reader)
-            .p_3()
-            .rounded(move || theme().radius)
-            .bg(move || theme().background),
+            view().gap_1().child(label("預覽")).child(
+                text(move || {
+                    let format = draft.get();
+                    let number = store
+                        .highlight
+                        .get()
+                        .unwrap_or_else(|| store.chapter.with(|c| c.0.verses[0].number));
+                    SharedString::from(store.verse_copy_text(
+                        number,
+                        &if format.trim().is_empty() {
+                            default_copy_format()
+                        } else {
+                            format
+                        },
+                    ))
+                })
+                .text_sm()
+                .text_color(reader)
+                .p_3()
+                .rounded(move || theme().radius)
+                .bg(move || theme().card),
+            ),
         )
         .child(
             view()
@@ -786,12 +794,13 @@ fn settings_drawer(store: Store) -> impl IntoElement {
         .child(
             view()
                 .test_id("settings-panel")
-                .w(px(340.0))
+                .w(move || px(if touch() { 380.0 } else { 340.0 }))
+                .max_w(percentage(0.92))
                 .h_full()
                 .bg(move || theme().card)
                 .border_l_1()
                 .border_color(move || theme().border)
-                .px_5()
+                .px_4()
                 .pt_4()
                 .pb_keyboard_plus(px(16.0))
                 .gap_4()
@@ -803,9 +812,7 @@ fn settings_drawer(store: Store) -> impl IntoElement {
                         view()
                             .gap_4()
                             .child(
-                                view()
-                                    .gap_2()
-                                    .child(label("主題"))
+                                section("主題", None)
                                     .child(view().flex_row().flex_wrap().gap_1().children(
                                         ThemePreference::ALL.into_iter().map(move |pref| {
                                             chip(
@@ -827,9 +834,7 @@ fn settings_drawer(store: Store) -> impl IntoElement {
                                     )),
                             )
                             .child(
-                                view()
-                                    .gap_2()
-                                    .child(label("字體大小"))
+                                section("字體大小", None)
                                     .child(
                                         view()
                                             .flex_row()
@@ -884,7 +889,7 @@ fn settings_drawer(store: Store) -> impl IntoElement {
                             )
                             .child(daily_settings(store))
                             .child(copy_settings(store))
-                            .child(label(operation_hints()))
+                            .child(operation_hints())
                             .child(label(settings_location_note_zh())),
                     ),
                 ),

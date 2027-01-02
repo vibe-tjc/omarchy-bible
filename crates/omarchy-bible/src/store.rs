@@ -84,6 +84,8 @@ pub struct Store {
     pub settings: Signal<AppSettings>,
     pub resolved: Signal<ResolvedTheme>,
     pub overlay: Signal<Overlay>,
+    /// The list behind the toolbar's ⋯ is open.
+    pub menu: Signal<bool>,
     pub focused: Signal<bool>,
     pub highlight: Signal<Option<u32>>,
     /// Asks the reader to scroll to this verse; a counter so the same verse
@@ -146,6 +148,7 @@ impl Store {
             settings: signal(settings),
             resolved: signal(resolved),
             overlay: signal(Overlay::None),
+            menu: signal(false),
             focused: signal(false),
             highlight: signal(None),
             scroll_request: signal((0, first_verse)),
@@ -312,7 +315,9 @@ impl Store {
     /// Dismisses the frontmost control, then leaves focused reading. False
     /// when there was nothing to dismiss.
     pub fn escape(&self) -> bool {
-        if self.overlay.get_untracked() != Overlay::None {
+        if self.menu.get_untracked() {
+            self.menu.set(false);
+        } else if self.overlay.get_untracked() != Overlay::None {
             self.close_overlay();
         } else if self.hebrew_verse.get_untracked().is_some() {
             self.close_hebrew();

@@ -1,9 +1,13 @@
 //! One scrolling list keeps translations aligned even when lines wrap differently.
 use super::{hebrew, overlays, share};
 use crate::store::{Overlay, Store, store};
-use crate::ui::controls::{TOUCH_TARGET, chip, control_text, field, label, nav_button, tip, touch};
+use crate::ui::controls::{
+    TOUCH_TARGET, backdrop, chip, control_text, field, label, menu_row, nav_button, search_button,
+    tip, touch,
+};
 use crate::ui::theme::{reader, theme};
 use bible_core::{TranslationId, ViewMode};
+use nsh_base::dialog;
 use nsh_core::element::AdaptiveColor;
 use nsh_core::element::desktop::{MenuItem, popup_menu};
 use nsh_core::platform::Os;
@@ -29,7 +33,12 @@ pub fn reader_screen() -> impl IntoElement {
     view()
         .flex_1()
         .min_w(px(0.0))
-        .on_layout(move |b: &Bounds<Points>| narrow.set(b.size.width.0 < 690.0))
+        .on_layout(move |b: &Bounds<Points>| {
+            narrow.set(b.size.width.0 < 690.0);
+            if !narrow.get_untracked() {
+                store.menu.set(false);
+            }
+        })
         .child(
             when(store.focused, move || {
                 view()
@@ -110,6 +119,7 @@ pub fn reader_screen() -> impl IntoElement {
                 )),
         )
         .child(copied_notice(store))
+        .child(when(store.menu, move || more_menu(store)))
 }
 
 /// Says which verse was copied, for a moment.
@@ -170,99 +180,188 @@ fn picker_chip(chip: impl IntoElement) -> View {
         .child(chip)
 }
 
+/// The bar over the reader. In a narrow window it is one row that keeps the
+/// place, the arrows and search, with everything else behind ⋯.
 fn toolbar(store: Store, narrow: Signal<bool>) -> View {
-    let overlay = move |id, name, kind| {
-        chip(
-            id,
-            name,
-            move || store.overlay.get() == kind,
-            move || store.toggle_overlay(kind),
-        )
-    };
+    let book = chip(
+        "book-picker-btn",
+        move || SharedString::from(store.entry().meta.name_zh),
+        || false,
+        move || store.open_overlay(Overlay::BookPicker),
+    );
+    let chapter = chip(
+        "chapter-picker-btn",
+        move || {
+            SharedString::from(format!(
+                "{}/{}",
+                store.chapter.with(|c| c.0.chapter),
+                store.entry().chapter_count
+            ))
+        },
+        || false,
+        move || store.open_overlay(Overlay::ChapterPicker),
+    );
     view()
+        .test_id("toolbar")
         .flex_row()
-        .flex_wrap()
-        .justify_between()
         .items_center()
         .gap_2()
-        .px_4()
-        .py_3()
+        .style_with(move |s| {
+            if narrow.get() {
+                s.px_3().py_2()
+            } else {
+                s.px_4().py_3().flex_wrap()
+            }
+        })
         .border_b_1()
         .border_color(move || theme().border)
+        // A long book name gives way; what is beside it stays whole.
+        .child(picker_chip(book).flex_shrink(1.0).min_w(px(0.0)))
+        .child(picker_chip(chapter))
+        .child(chapter_arrows(store).style_with(move |s| {
+            if narrow.get() {
+                s.flex_grow(1.0).justify_end()
+            } else {
+                s
+            }
+        }))
         .child(
             view()
                 .flex_row()
-                .items_center()
-                .gap_2()
-                .style_with(move |s| if narrow.get() { s.w_full() } else { s })
-                .child(picker_chip(chip(
-                    "book-picker-btn",
-                    move || SharedString::from(store.entry().meta.name_zh),
-                    || false,
-                    move || store.open_overlay(Overlay::BookPicker),
-                )))
-                .child(picker_chip(chip(
-                    "chapter-picker-btn",
-                    move || {
-                        SharedString::from(format!(
-                            "{}/{}",
-                            store.chapter.with(|c| c.0.chapter),
-                            store.entry().chapter_count
-                        ))
-                    },
-                    || false,
-                    move || store.open_overlay(Overlay::ChapterPicker),
-                )))
-                .child(view().style_with(move |s| if narrow.get() { s.flex_1() } else { s }))
-                .child(chapter_arrows(store)),
-        )
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .max_w(percentage(1.0))
-                .items_center()
                 .gap_1()
-                .child(chip(
-                    "versions",
-                    move || {
-                        let name = store.settings.with(|s| match &s.view_mode {
-                            ViewMode::Single(id) => id.short_label(),
-                            ViewMode::Compare(_) => "對照",
-                        });
-                        SharedString::from(format!("{name} ▾"))
-                    },
-                    move || matches!(store.overlay.get(), Overlay::Versions { .. }),
-                    move || {
-                        store.open_overlay(Overlay::Versions {
-                            over_search: store.overlay.get_untracked() == Overlay::Search,
-                        })
-                    },
+                .child(search_button(
+                    "open-search",
+                    move || store.overlay.get() == Overlay::Search,
+                    move || store.toggle_overlay(Overlay::Search),
                 ))
-                .child(overlay("toggle-jump", "跳轉", Overlay::Jump))
-                .child(when(
-                    move || store.settings.with(|s| s.daily_reading),
-                    move || overlay("open-daily", "每日讀經", Overlay::Daily),
-                ))
-                .child(overlay("open-search", "搜尋", Overlay::Search))
-                .child(chip(
-                    "toggle-share",
-                    "分享",
-                    move || store.sharing.get(),
-                    move || store.toggle_share(),
-                ))
-                .child(chip(
-                    "focus-mode",
-                    "專注",
-                    || false,
-                    move || {
-                        store.close_share();
-                        store.close_overlay();
-                        store.hebrew_verse.set(None);
-                        store.focused.set(true);
-                    },
-                ))
-                .child(overlay("open-settings", "設定", Overlay::Settings)),
+                .child(when(narrow, move || {
+                    nav_button("more", "⋯", "更多選項", move || store.menu.set(true))
+                })),
+        )
+        .child(when(
+            move || !narrow.get(),
+            move || {
+                dynamic(move || {
+                    view()
+                        .flex_1()
+                        .flex_row()
+                        .justify_end()
+                        .items_center()
+                        .gap_1()
+                        .children(
+                            tools(store, false)
+                                .into_iter()
+                                .map(|t| chip(t.id, t.label, t.active, t.press)),
+                        )
+                })
+            },
+        ))
+}
+
+/// Something the reader can open, as a chip in the toolbar or a row behind ⋯.
+struct Tool {
+    id: &'static str,
+    label: Box<dyn Fn() -> SharedString>,
+    active: Box<dyn Fn() -> bool>,
+    press: Box<dyn Fn()>,
+}
+
+fn tools(store: Store, menu: bool) -> Vec<Tool> {
+    let overlay = move |id, name: &'static str, kind| Tool {
+        id,
+        label: Box::new(move || name.into()),
+        active: Box::new(move || store.overlay.get() == kind),
+        press: Box::new(move || store.toggle_overlay(kind)),
+    };
+    let mut tools = vec![
+        Tool {
+            id: "versions",
+            label: Box::new(move || {
+                let name = store.settings.with(|s| match &s.view_mode {
+                    ViewMode::Single(id) => id.short_label(),
+                    ViewMode::Compare(_) => "對照",
+                });
+                SharedString::from(if menu {
+                    format!("譯本：{name}")
+                } else {
+                    format!("{name} ▾")
+                })
+            }),
+            active: Box::new(move || matches!(store.overlay.get(), Overlay::Versions { .. })),
+            press: Box::new(move || {
+                store.open_overlay(Overlay::Versions {
+                    over_search: store.overlay.get_untracked() == Overlay::Search,
+                })
+            }),
+        },
+        overlay("toggle-jump", "跳轉", Overlay::Jump),
+    ];
+    if store.settings.with(|s| s.daily_reading) {
+        tools.push(overlay("open-daily", "每日讀經", Overlay::Daily));
+    }
+    tools.extend([
+        Tool {
+            id: "toggle-share",
+            label: Box::new(|| "分享".into()),
+            active: Box::new(move || store.sharing.get()),
+            press: Box::new(move || store.toggle_share()),
+        },
+        Tool {
+            id: "focus-mode",
+            label: Box::new(|| "專注".into()),
+            active: Box::new(|| false),
+            press: Box::new(move || {
+                store.close_share();
+                store.close_overlay();
+                store.hebrew_verse.set(None);
+                store.focused.set(true);
+            }),
+        },
+        overlay("open-settings", "設定", Overlay::Settings),
+    ]);
+    tools
+}
+
+/// The list behind ⋯, under its button. What is open stays open beneath it,
+/// so its row can show that and close it.
+fn more_menu(store: Store) -> impl IntoElement {
+    let close = move || store.menu.set(false);
+    dialog()
+        .animation(ModalAnimation::Fade)
+        .on_cancel(close)
+        .flex_1()
+        .items_end()
+        .pt(move || px(if touch() { 62.0 } else { 46.0 }))
+        .px_3()
+        .child(backdrop(close))
+        .child(
+            view()
+                .test_id("more-menu")
+                .min_w(px(200.0))
+                .max_h(percentage(0.95))
+                .p_1()
+                .rounded(move || theme().radius)
+                .border_1()
+                .border_color(move || theme().border)
+                .bg(move || theme().popover)
+                .child(
+                    scroll()
+                        .flex_shrink(1.0)
+                        .min_h(px(0.0))
+                        .child(
+                            view().children(untracked(|| tools(store, true)).into_iter().map(
+                                |t| {
+                                    let press = t.press;
+                                    menu_row(t.id, t.label, t.active, move || {
+                                        batch(|| {
+                                            close();
+                                            press();
+                                        })
+                                    })
+                                },
+                            )),
+                        ),
+                ),
         )
 }
 
